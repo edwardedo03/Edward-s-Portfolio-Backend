@@ -13,7 +13,7 @@ datasource db {
 }
 
 model personalData {
-  idEdward           BigInt   @id @default(autoincrement()) @map("id_edward")
+  id                 BigInt   @id @default(autoincrement())
   updatedAt          DateTime @default(now()) @map("updated_at") @db.Timestamptz(6)
   fullName           String   @map("full_name")
   shortName          String   @default("32") @map("short_name") @db.VarChar
@@ -68,7 +68,20 @@ model Certificate {
   certificateAuthority String?   @map("certificate_authority")
   dateObtained         DateTime? @map("date_obtained") @db.Date
   credentialUrl        String?   @map("credential_url")
-  imageUrl             String?   @map("image_url")
+
+  Images CertificateImage[]
 
   @@map("certificates")
+}
+
+model CertificateImage {
+  id            BigInt   @id @default(autoincrement())
+  idCertificate BigInt?  @map("id_certificate")
+  imageUrl      String?  @map("image_url")
+  imageName     String?  @map("image_name")
+  sort          Decimal?
+
+  certificate Certificate? @relation(fields: [idCertificate], references: [id], onDelete: Cascade, onUpdate: NoAction)
+
+  @@map("certificate_images")
 }
