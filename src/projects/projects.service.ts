@@ -1,15 +1,38 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, NotFoundException } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { CreateProjectDto } from './dto/create-project.dto.js';
-import { NotFoundException } from '@nestjs/common';
 import { UpdateProjectDto } from './dto/update-project.dto.js';
+import { parseBigIntId } from '../common/parse-bigint-id.js';
+
+function serializeProject<
+  T extends {
+    id: bigint;
+    images: {
+      id: bigint;
+      idProject: bigint | null;
+      sort: { toString(): string } | null;
+    }[];
+  },
+>(project: T) {
+  const { images, ...data } = project;
+
+  return {
+    ...data,
+    id: data.id.toString(),
+    images: images.map((image) => ({
+      ...image,
+      id: image.id.toString(),
+      idProject: image.idProject?.toString() ?? null,
+      sort: image.sort?.toString() ?? null,
+    })),
+  };
+}
 
 @Injectable()
 export class ProjectsService {
   constructor(private readonly prisma: PrismaService) {}
 
   async create(dto: CreateProjectDto) {
-    // CreateProjectDto adalah export class dari create-project.dto.ts
     const project = await this.prisma.project.create({
       data: {
         projectName: dto.projectName,
@@ -19,69 +42,38 @@ export class ProjectsService {
         finishedDate: dto.finishedDate ? new Date(dto.finishedDate) : undefined,
         githubRepositoryUrl: dto.githubRepositoryUrl,
       },
+      include: { images: true },
     });
 
-    return {
-      ...project,
-      id: project.id.toString(),
-    };
+    return serializeProject(project);
   }
 
   async selectAll() {
-    // ini nama function nya findAll, dan query prisma nya ada di dalam function ini
     const projects = await this.prisma.project.findMany({
-      // query prisma nya yg ini
-      include: {
-        images: true,
-      },
-      orderBy: {
-        createdAt: 'desc',
-      },
+      include: { images: true },
+      orderBy: { createdAt: 'desc' },
     });
 
-    return projects.map((project) => ({
-      ...project,
-      id: project.id.toString(),
-      images: project.images.map((image) => ({
-        ...image,
-        id: image.id.toString(),
-        idProject: image.idProject?.toString() ?? null,
-      })),
-    }));
+    return projects.map(serializeProject);
   }
 
   async selectOne(id: string) {
-    // ini nama function nya findOne, dan query prisma nya ada di dalam function ini
     const project = await this.prisma.project.findUnique({
-      // query prisma nya yg ini
-      where: {
-        id: BigInt(id),
-      },
-      include: {
-        images: true,
-      },
+      where: { id: parseBigIntId(id) },
+      include: { images: true },
     });
 
     if (!project) {
       throw new NotFoundException(`Project with ID ${id} not found`);
     }
 
-    return {
-      ...project,
-      id: project.id.toString(),
-      images: project.images.map((image) => ({
-        ...image,
-        id: image.id.toString(),
-        idProject: image.idProject?.toString() ?? null,
-      })),
-    };
+    return serializeProject(project);
   }
 
   async update(id: string, dto: UpdateProjectDto) {
+    const projectId = parseBigIntId(id);
     const existingProject = await this.prisma.project.findUnique({
-      where: {
-        id: BigInt(id),
-      },
+      where: { id: projectId },
     });
 
     if (!existingProject) {
@@ -89,9 +81,7 @@ export class ProjectsService {
     }
 
     const project = await this.prisma.project.update({
-      where: {
-        id: BigInt(id),
-      },
+      where: { id: projectId },
       data: {
         projectName: dto.projectName,
         category: dto.category,
@@ -100,30 +90,23 @@ export class ProjectsService {
         finishedDate: dto.finishedDate ? new Date(dto.finishedDate) : undefined,
         githubRepositoryUrl: dto.githubRepositoryUrl,
       },
+      include: { images: true },
     });
 
-    return {
-      ...project,
-      id: project.id.toString(),
-    };
+    return serializeProject(project);
   }
 
   async delete(id: string) {
+    const projectId = parseBigIntId(id);
     const existingProject = await this.prisma.project.findUnique({
-      where: {
-        id: BigInt(id),
-      },
+      where: { id: projectId },
     });
 
     if (!existingProject) {
       throw new NotFoundException(`Project with ID ${id} not found`);
     }
 
-    const project = await this.prisma.project.delete({
-      where: {
-        id: BigInt(id),
-      },
-    });
+    await this.prisma.project.delete({ where: { id: projectId } });
 
     return {
       message: `Project with ID ${id} has been deleted`,

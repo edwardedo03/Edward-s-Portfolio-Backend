@@ -1,12 +1,17 @@
 import { Injectable, NotFoundException } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service.js';
+import { parseBigIntId } from '../common/parse-bigint-id.js';
 import { CreateCertificateDto } from './dto/create-certificate.dto.js';
 import { UpdateCertificateDto } from './dto/update-certificate.dto.js';
 
 function serializeCertificate<
   T extends {
     id: bigint;
-    Images: { id: bigint; idCertificate: bigint | null }[];
+    Images: {
+      id: bigint;
+      idCertificate: bigint | null;
+      sort: { toString(): string } | null;
+    }[];
   },
 >(certificate: T) {
   const { Images, ...data } = certificate;
@@ -18,6 +23,7 @@ function serializeCertificate<
       ...image,
       id: image.id.toString(),
       idCertificate: image.idCertificate?.toString() ?? null,
+      sort: image.sort?.toString() ?? null,
     })),
   };
 }
@@ -57,7 +63,7 @@ export class CertificatesService {
 
   async selectOne(id: string) {
     const certificate = await this.prisma.certificate.findUnique({
-      where: { id: BigInt(id) },
+      where: { id: parseBigIntId(id) },
       include: { Images: true },
     });
 
@@ -69,8 +75,9 @@ export class CertificatesService {
   }
 
   async update(id: string, dto: UpdateCertificateDto) {
+    const certificateId = parseBigIntId(id);
     const existingCertificate = await this.prisma.certificate.findUnique({
-      where: { id: BigInt(id) },
+      where: { id: certificateId },
     });
 
     if (!existingCertificate) {
@@ -78,7 +85,7 @@ export class CertificatesService {
     }
 
     const certificate = await this.prisma.certificate.update({
-      where: { id: BigInt(id) },
+      where: { id: certificateId },
       data: {
         certificateName: dto.certificateName,
         category: dto.category,
@@ -98,15 +105,16 @@ export class CertificatesService {
   }
 
   async delete(id: string) {
+    const certificateId = parseBigIntId(id);
     const existingCertificate = await this.prisma.certificate.findUnique({
-      where: { id: BigInt(id) },
+      where: { id: certificateId },
     });
 
     if (!existingCertificate) {
       throw new NotFoundException(`Certificate with ID ${id} not found`);
     }
 
-    await this.prisma.certificate.delete({ where: { id: BigInt(id) } });
+    await this.prisma.certificate.delete({ where: { id: certificateId } });
 
     return { message: `Certificate with ID ${id} has been deleted` };
   }

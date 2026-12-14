@@ -6,9 +6,20 @@ import { PrismaModule } from './prisma/prisma.module.js';
 import { ConfigModule } from '@nestjs/config';
 import { ProjectsModule } from './projects/projects.module.js';
 import { CertificatesModule } from './certificates/certificates.module.js';
+import { ProjectImagesModule } from './project-images/project-images.module.js';
+import { CertificateImagesModule } from './certificate-images/certificate-images.module.js';
+import { PersonalDataModule } from './personal-data/personal-data.module.js';
 
 @Module({
-  imports: [ConfigModule.forRoot({ isGlobal: true }), PrismaModule, ProjectsModule, CertificatesModule],
+  imports: [
+    ConfigModule.forRoot({ isGlobal: true }),
+    PrismaModule,
+    ProjectsModule,
+    CertificatesModule,
+    ProjectImagesModule,
+    CertificateImagesModule,
+    PersonalDataModule,
+  ],
   controllers: [AppController, HealthController],
   providers: [AppService],
 })
