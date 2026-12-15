@@ -1,31 +1,54 @@
-import { IsInt, IsOptional, IsString, IsUrl } from 'class-validator';
+import {
+  IsInt,
+  IsNotEmpty,
+  IsOptional,
+  IsString,
+  IsUrl,
+  Matches,
+  Max,
+  Min,
+} from 'class-validator';
 
 export class CreatePersonalDataDto {
   @IsString()
+  @IsNotEmpty()
+  @Matches(/\S/)
   fullName: string;
 
   @IsOptional()
   @IsString()
+  @IsNotEmpty()
   shortName?: string;
 
   @IsOptional()
   @IsString()
+  @IsNotEmpty()
   familyName?: string | null;
 
   @IsInt()
+  @Min(0)
+  @Max(150)
+  @IsNotEmpty()
   age: number;
 
   @IsString()
+  @IsNotEmpty()
+  @Matches(/\S/)
   currentJob: string;
 
   @IsString()
+  @IsNotEmpty()
+  @Matches(/\S/)
   jobDescription: string;
 
   @IsString()
+  @IsNotEmpty()
+  @Matches(/\S/)
   cityOfDomicile: string;
 
   @IsOptional()
   @IsString()
+  @IsNotEmpty()
   currentInstitution?: string | null;
 
   @IsOptional()
@@ -38,6 +61,7 @@ export class CreatePersonalDataDto {
 
   @IsOptional()
   @IsString()
+  @IsNotEmpty()
   imagePath?: string | null;
 
   @IsOptional()

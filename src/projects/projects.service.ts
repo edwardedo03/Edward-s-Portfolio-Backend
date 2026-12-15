@@ -28,6 +28,12 @@ function serializeProject<
   };
 }
 
+function parseOptionalDate(value: string | null | undefined) {
+  if (value === undefined) return undefined;
+  if (value === null) return null;
+  return new Date(value);
+}
+
 @Injectable()
 export class ProjectsService {
   constructor(private readonly prisma: PrismaService) {}
@@ -38,8 +44,8 @@ export class ProjectsService {
         projectName: dto.projectName,
         category: dto.category,
         description: dto.description,
-        startDate: dto.startDate ? new Date(dto.startDate) : undefined,
-        finishedDate: dto.finishedDate ? new Date(dto.finishedDate) : undefined,
+        startDate: parseOptionalDate(dto.startDate),
+        finishedDate: parseOptionalDate(dto.finishedDate),
         githubRepositoryUrl: dto.githubRepositoryUrl,
       },
       include: { images: true },
@@ -86,8 +92,8 @@ export class ProjectsService {
         projectName: dto.projectName,
         category: dto.category,
         description: dto.description,
-        startDate: dto.startDate ? new Date(dto.startDate) : undefined,
-        finishedDate: dto.finishedDate ? new Date(dto.finishedDate) : undefined,
+        startDate: parseOptionalDate(dto.startDate),
+        finishedDate: parseOptionalDate(dto.finishedDate),
         githubRepositoryUrl: dto.githubRepositoryUrl,
       },
       include: { images: true },

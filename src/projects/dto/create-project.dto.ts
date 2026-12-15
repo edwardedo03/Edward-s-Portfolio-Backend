@@ -1,11 +1,21 @@
-import { IsDateString, IsOptional, IsString, IsUrl } from 'class-validator';
+import {
+  IsDateString,
+  IsNotEmpty,
+  IsOptional,
+  IsString,
+  IsUrl,
+  Matches,
+} from 'class-validator';
 
 export class CreateProjectDto {
   @IsString()
+  @IsNotEmpty()
+  @Matches(/\S/)
   projectName: string;
 
   @IsOptional()
   @IsString()
+  @IsNotEmpty()
   category?: string;
 
   @IsOptional()
@@ -13,12 +23,14 @@ export class CreateProjectDto {
   description?: string;
 
   @IsOptional()
-  @IsDateString()
-  startDate?: string;
+  @Matches(/^\d{4}-\d{2}-\d{2}$/)
+  @IsDateString({ strict: true })
+  startDate?: string | null;
 
   @IsOptional()
-  @IsDateString()
-  finishedDate?: string;
+  @Matches(/^\d{4}-\d{2}-\d{2}$/)
+  @IsDateString({ strict: true })
+  finishedDate?: string | null;
 
   @IsOptional()
   @IsUrl()
