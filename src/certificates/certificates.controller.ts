@@ -75,3 +75,6 @@ export class CertificatesController {
     return this.certificatesService.delete(id);
   }
 }
+
+// berarti aksesnya misal: domain/api/certificates/ -> untuk create dan get all
+// atau: domain/api/certificates/1
