@@ -21,6 +21,7 @@
 - [O. Referensi Endpoint](#o-referensi-endpoint)
 - [P. Menjalankan Backend](#p-menjalankan-backend)
 - [Q. Arsitektur Saat Ini dan Rencana](#q-arsitektur-saat-ini-dan-rencana)
+- [R. File Upload, Storage Provider, dan Dependency Injection](#r-file-upload-storage-provider-dan-dependency-injection)
 
 ## A. Ringkasan Project
 
@@ -35,6 +36,7 @@ Teknologi yang ditemukan di `portfolio-backend/package.json`:
 - **Passport, Passport-JWT, dan `@nestjs/jwt`** untuk autentikasi token.
 - **argon2** untuk memverifikasi hash password.
 - **Swagger** untuk dokumentasi endpoint.
+- **Multer** melalui `@nestjs/platform-express` untuk memproses upload `multipart/form-data`; provider storage mengirim file ke Supabase Storage.
 
 ### Arsitektur komunikasi
 
@@ -447,6 +449,9 @@ Nama variable yang dipakai source/config (nilainya sengaja tidak ditampilkan):
 | `JWT_EXPIRES_IN`                                    | Masa berlaku token yang ditandatangani.                      |
 | `EMAIL_ADMIN`, `PASSWORD_ADMIN`                     | Input credential seed admin; password disimpan sebagai hash. |
 | `PORT`                                              | Port HTTP NestJS; default `3000`.                            |
+| `SUPABASE_URL`                                      | URL project Supabase yang dipakai provider storage backend.  |
+| `SUPABASE_SECRET_KEY`                               | Credential server untuk operasi Supabase Storage; rahasiakan. |
+| `SUPABASE_STORAGE_BUCKET`                           | Nama bucket tujuan upload: `portfolio-web-images`.           |
 
 File `.env` ada secara lokal di backend dan diabaikan oleh Git. Tidak ditemukan `.env.example`. Buat file environment sendiri; jangan salin secret ke README, source, commit, log, atau screenshot. Frontend memiliki variable Supabase berbeda: `NEXT_PUBLIC_SUPABASE_URL` dan `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY`. Prefix `NEXT_PUBLIC_` berarti nilainya dapat dibaca browser, jadi jangan isi dengan secret server.
 
@@ -570,6 +575,12 @@ Semua path memakai prefix `/api`. `:id` adalah ID positif berbentuk string angka
 | `PATCH`  | `/api/certificate-images/:id` | Mengubah subset field; body kosong ditolak.                          | Ya    | Subset `UpdateCertificateImageDto`.                                                              |
 | `DELETE` | `/api/certificate-images/:id` | Menghapus gambar sertifikat.                                         | Ya    | —                                                                                                |
 
+### Storage
+
+| Method | Endpoint              | Deskripsi                                                               | Auth? | Request body                    |
+| ------ | --------------------- | ----------------------------------------------------------------------- | ----- | ------------------------------- |
+| `POST` | `/api/storage/upload` | Upload gambar; response berisi `key` dan `publicUrl`.                  | Ya    | `multipart/form-data`, field `file` |
+
 ### Endpoint umum dan dokumentasi
 
 | Method | Endpoint      | Controller       | Deskripsi                              | Auth? |
@@ -603,6 +614,9 @@ JWT_SECRET=<secret-acak-yang-panjang>
 JWT_EXPIRES_IN=15m
 EMAIL_ADMIN=<email-admin>
 PASSWORD_ADMIN=<password-admin>
+SUPABASE_URL=<url-project-supabase>
+SUPABASE_SECRET_KEY=<secret-key-server>
+SUPABASE_STORAGE_BUCKET=portfolio-web-images
 PORT=3000
 ```
 
@@ -652,6 +666,7 @@ Script lain di `package.json`: `npm run build`, `npm run start`, `npm run start:
 - Login admin berbasis Argon2 dan JWT.
 - Guard pada `POST`, `PATCH`, dan `DELETE` lima resource CRUD.
 - GET CRUD dan login public; root dan health endpoint tersedia.
+- Upload gambar ke Supabase Storage melalui `StorageModule` dan endpoint protected `/api/storage/upload`.
 - Swagger UI pada `/api/docs`.
 - Docker Compose menyediakan PostgreSQL development.
 
@@ -659,7 +674,7 @@ Script lain di `package.json`: `npm run build`, `npm run start`, `npm run start:
 
 - Integrasi Next.js ke NestJS: frontend saat ini memakai Supabase client untuk membaca personal data, proyek, dan sertifikat.
 - Source aplikasi Flutter Admin: folder `portfolio-mobile` belum berisi source file yang terlihat.
-- Cloudflare R2/upload service: field gambar hanya menyimpan URL/path di database.
+- Cloudflare R2 belum diimplementasikan.
 - Refresh token, logout/revocation, role/permission authorization, atau CRUD admin API.
 - Seed command Prisma 7 yang terkonfigurasi.
 - Container untuk NestJS, deployment VPS, reverse proxy, dan HTTPS.
@@ -667,7 +682,238 @@ Script lain di `package.json`: `npm run build`, `npm run start`, `npm run start:
 
 ### Rencana pengembangan
 
-Cloudflare R2, integrasi Next.js, integrasi Flutter Admin, testing lebih lengkap, deployment Ubuntu VPS dengan Docker, reverse proxy, dan HTTPS adalah rencana, bukan fitur yang telah selesai.
+Cloudflare R2, integrasi Next.js, integrasi Flutter Admin, testing lebih lengkap, deployment Ubuntu VPS dengan Docker, reverse proxy, dan HTTPS adalah rencana, bukan fitur yang telah selesai. Upload gambar ke Supabase Storage sudah diimplementasikan.
+
+## R. File Upload, Storage Provider, dan Dependency Injection
+
+Fitur upload berada di `src/storage/`. Client mengirim file ke backend, lalu backend menyimpan objeknya di Supabase Storage. Database tidak menerima isi biner file melalui endpoint ini.
+
+### Struktur Storage Module
+
+| File | Tanggung jawab |
+| ---- | -------------- |
+| `storage.interface.ts` | Mendefinisikan kontrak `StorageProvider`: `upload(file, key, contentType)`, `delete(key)`, dan `getPublicUrl(key)`. Interface memeriksa bentuk implementasi saat compile-time. |
+| `storage.constants.ts` | Mendefinisikan token `STORAGE_PROVIDER` yang dipakai module dan service. File terpisah menjaga satu nilai token yang konsisten di semua import; ini pilihan organisasi kode, bukan syarat NestJS. |
+| `providers/supabase-storage.provider.ts` | Implementasi konkret kontrak dengan Supabase SDK. Membaca konfigurasi dari `ConfigService`, meng-upload buffer, menghapus object, dan membuat public URL. Provider ini yang melakukan operasi storage sebenarnya. |
+| `storage.service.ts` | Perantara aplikasi yang menerima dependency dengan token `STORAGE_PROVIDER` bertipe `StorageProvider`, lalu meneruskan upload, delete, dan permintaan URL. Service tidak mengikat dirinya ke SDK Supabase. |
+| `storage.controller.ts` | Menangani route HTTP upload, validasi file yang diterima, membuat object key, lalu meneruskan buffer dan metadata ke `StorageService`. `JwtAuthGuard` diterapkan pada seluruh controller ini. |
+| `storage.module.ts` | Mengimpor `ConfigModule`, mendaftarkan controller dan service, serta memetakan token `STORAGE_PROVIDER` ke `SupabaseStorageProvider`. Module ini mengekspor `StorageService`. |
+
+### Dependency, interface, dan injection token
+
+#### A. Apa itu dependency?
+
+Dependency adalah komponen atau objek yang dibutuhkan class lain untuk melakukan tugasnya. `StorageService` membutuhkan objek yang mampu meng-upload, menghapus, dan menghasilkan public URL. Objek itu adalah dependency bagi service. `SupabaseStorageProvider` adalah implementasi konkret yang menyediakan kemampuan tersebut.
+
+#### B. Mengapa interface tidak menjadi token?
+
+Interface TypeScript hanya dipakai ketika compiler memeriksa tipe. Setelah dikompilasi menjadi JavaScript, interface dihapus dan tidak punya identitas runtime. NestJS perlu identitas runtime untuk mencari objek dependency dalam container-nya, jadi interface tidak dapat dipakai sendiri sebagai injection token.
+
+#### C. Apa itu `STORAGE_PROVIDER`?
+
+```ts
+export const STORAGE_PROVIDER = 'STORAGE_PROVIDER';
+```
+
+`STORAGE_PROVIDER` adalah injection token berupa string, bukan interface dan bukan instance provider. Token adalah identitas runtime untuk registrasi dan pencarian dependency. `StorageProvider` tetap menjadi kontrak tipe TypeScript untuk objek yang digunakan service.
+
+#### D. Bagaimana token menghubungkan kontrak dan class?
+
+Module mengikat token ke class konkret:
+
+```ts
+{
+  provide: STORAGE_PROVIDER,
+  useClass: SupabaseStorageProvider,
+}
+```
+
+Service meminta dependency menggunakan token itu:
+
+```ts
+constructor(
+  @Inject(STORAGE_PROVIDER)
+  private readonly storageProvider: StorageProvider,
+) {}
+```
+
+`provide` mendaftarkan identitas, `useClass` menyatakan class yang dibuat untuk memenuhi pendaftaran itu, dan `@Inject(STORAGE_PROVIDER)` meminta NestJS memberikan dependency yang terdaftar di bawah token tersebut. Tipe `StorageProvider` membantu TypeScript memeriksa pemanggilan method; interface bukan object yang diberikan container. Dengan konfigurasi module saat ini, NestJS menyuntikkan instance `SupabaseStorageProvider`.
+
+```mermaid
+flowchart LR
+  Service[StorageService] --> Token[STORAGE_PROVIDER token]
+  Token --> Container[NestJS Dependency Injection Container]
+  Container --> Supabase[SupabaseStorageProvider instance]
+  Contract[StorageProvider interface: kontrak tipe] -. memeriksa bentuk .-> Service
+  Contract -. dipenuhi oleh .-> Supabase
+```
+
+#### E. Mengapa tidak menyuntikkan `SupabaseStorageProvider` langsung?
+
+Suntikan langsung mengikat service pada teknologi tertentu:
+
+```ts
+constructor(private readonly supabaseStorageProvider: SupabaseStorageProvider) {}
+```
+
+Implementasi project bergantung pada kontrak dan token:
+
+```ts
+constructor(
+  @Inject(STORAGE_PROVIDER)
+  private readonly storageProvider: StorageProvider,
+) {}
+```
+
+Ini disebut *loose coupling*: service bergantung pada kemampuan yang dibutuhkan, bukan detail vendor. Provider dapat diganti melalui konfigurasi module, sementara logika `StorageService` tetap sama selama provider baru mengikuti interface.
+
+#### F. Jika nanti memakai Cloudflare R2
+
+Provider baru dapat ditambahkan sebagai implementasi kontrak yang sama:
+
+```text
+providers/
+├── supabase-storage.provider.ts
+└── r2-storage.provider.ts
+```
+
+Kemudian konfigurasi module dapat menunjuk ke implementasi R2:
+
+```ts
+{
+  provide: STORAGE_PROVIDER,
+  useClass: R2StorageProvider,
+}
+```
+
+Perubahan pemilihan provider dilakukan di `storage.module.ts`. `StorageService` dan `StorageController` tidak perlu mengetahui layanan storage yang dipakai, asalkan method kontraknya tetap sama. R2 belum menjadi implementasi aktif di repository.
+
+#### G. Mengapa konstanta token berada di file tersendiri?
+
+Pemisahan `storage.constants.ts` bukan kewajiban NestJS. Token dipakai oleh module dan service, sehingga file tersebut menjadi satu sumber nilai, mencegah deklarasi string yang berulang, memudahkan perubahan token, dan memisahkan nama token dari konfigurasi module.
+
+### Multer dan HTTP file upload
+
+#### A. JSON dan `multipart/form-data`
+
+JSON cocok untuk data teks dan angka terstruktur. File biner dikirim sebagai bagian dalam `multipart/form-data`, format yang memisahkan field teks/file dalam satu request. Multer memproses file dari HTTP request dan menyediakan metadata serta isi file kepada aplikasi; Multer sendiri tidak menyimpan file secara permanen.
+
+Tanggung jawab tiap lapisan:
+
+| Komponen | Tanggung jawab |
+| -------- | -------------- |
+| Multer / `FileInterceptor` | Membaca file dari request `multipart/form-data`. |
+| `StorageController` | Menerima hasil parsing, memvalidasi MIME, membuat key, dan menyerahkan pekerjaan. |
+| `StorageService` | Meneruskan operasi melalui provider yang diinjeksi. |
+| `SupabaseStorageProvider` | Memanggil Supabase SDK untuk melakukan operasi storage. |
+| Supabase Storage | Menyimpan object secara persisten di bucket. |
+
+#### B. Package upload
+
+Package berikut sudah tercatat di `portfolio-backend/package.json`:
+
+| Package | Instalasi | Kategori | Kegunaan |
+| ------- | --------- | -------- | -------- |
+| `@supabase/supabase-js` | `npm install @supabase/supabase-js` | Runtime | SDK yang digunakan provider untuk mengakses Supabase Storage. |
+| `@nestjs/platform-express` | `npm install @nestjs/platform-express` | Runtime | Adapter HTTP Express NestJS dan integrasi `FileInterceptor`/Multer. |
+| `@types/multer` | `npm install -D @types/multer` | Development / tipe | Deklarasi tipe TypeScript untuk file dan opsi Multer; bukan parser file saat runtime. |
+| `@types/express` | `npm install -D @types/express` | Development / tipe | Deklarasi tipe Express, termasuk namespace yang digunakan pada `Express.Multer.File`. |
+
+`npm install` memasang dependency runtime; `npm install -D` mencatat package di `devDependencies` karena package tipe dibutuhkan compiler/editor, bukan saat server berjalan.
+
+#### C. `FileInterceptor`
+
+Controller memakai konfigurasi berikut:
+
+```ts
+@UseInterceptors(
+  FileInterceptor('file', {
+    limits: {
+      fileSize: 5 * 1024 * 1024,
+    },
+  }),
+)
+```
+
+`@UseInterceptors` memasang interceptor pada handler route. `FileInterceptor` adalah integrasi NestJS dengan Multer untuk mengambil satu file dari field bernama `file`. Karena itu key pada Postman form-data harus persis `file`; nama field lain tidak mengisi parameter file controller. Batas `5 * 1024 * 1024` adalah 5 MiB. Batas ukuran mengendalikan jumlah data yang diproses dan mengurangi risiko konsumsi memori berlebihan dari upload besar.
+
+#### D. `@UploadedFile()` dan `Express.Multer.File`
+
+```ts
+@UploadedFile() file: Express.Multer.File
+```
+
+`@UploadedFile()` mengambil file yang sudah diproses interceptor dan memberikannya sebagai argumen handler. `Express.Multer.File` adalah tipe metadata file Multer dari deklarasi tipe Express/Multer. `file` adalah object metadata; `file.buffer` adalah isi biner file.
+
+Properti yang digunakan atau berguna:
+
+| Properti | Arti |
+| -------- | ---- |
+| `originalname` | Nama file yang dikirim client; controller mengambil ekstensinya untuk key. |
+| `mimetype` | MIME dari request, misalnya `image/png`; controller membatasi nilainya ke JPEG, PNG, dan WebP. |
+| `size` | Ukuran file dalam byte. |
+| `buffer` | Byte isi file yang diteruskan ke provider untuk upload. |
+| `fieldname` | Nama field form-data, yaitu `file` pada route ini. |
+
+Provider memerlukan byte isi file, bukan object metadata Multer. Karena itu controller meneruskan `file.buffer`, bersama key object dan `file.mimetype` sebagai content type.
+
+#### E. Mengapa `Express.Multer.File` bisa ditandai error di editor?
+
+Package runtime Multer dan deklarasi tipe TypeScript adalah hal berbeda. `@nestjs/platform-express` menyediakan integrasi runtime; `@types/multer` dan `@types/express` menyediakan informasi tipe untuk compiler/editor. Pada `portfolio-backend/tsconfig.json`, opsi `types` dibatasi secara eksplisit ke `vitest/globals`, `node`, `express`, dan `multer`. Ketika opsi `types` ditentukan, TypeScript hanya memuat deklarasi global dari daftar tersebut. Jika tipe Express atau Multer tidak terpasang atau tidak tercantum, namespace `Express.Multer` dapat tidak dikenali.
+
+Konfigurasi repository saat ini sudah mencantumkan kedua tipe tersebut. Sesudah mengubah `tsconfig.json` atau memasang tipe yang hilang, restart TypeScript Server/editor agar language service membaca ulang konfigurasi compiler; server aplikasi tidak perlu diubah hanya untuk menyegarkan diagnostik editor.
+
+### Alur upload end-to-end
+
+```mermaid
+sequenceDiagram
+  participant U as Pengguna / Postman
+  participant M as FileInterceptor + Multer
+  participant C as StorageController
+  participant S as StorageService
+  participant DI as NestJS DI Container
+  participant P as SupabaseStorageProvider
+  participant B as Bucket portfolio-web-images
+  U->>M: POST multipart/form-data, field file
+  M->>C: Express.Multer.File
+  C->>C: Validasi file dan buat key unik
+  C->>S: upload(file.buffer, key, file.mimetype)
+  S->>DI: dependency dengan token STORAGE_PROVIDER
+  DI->>P: instance provider terdaftar
+  S->>P: upload(buffer, key, contentType)
+  P->>B: Supabase SDK mengirim file
+  B-->>P: object path
+  P-->>S: { key, publicUrl }
+  S-->>C: { key, publicUrl }
+  C-->>U: response JSON { key, publicUrl }
+```
+
+Alurnya dimulai ketika pengguna memilih gambar di frontend atau Postman dan mengirimkannya sebagai `multipart/form-data`. Multer memproses request, controller menerima file melalui `@UploadedFile()`, memeriksa file, lalu membuat key `uploads/<UUID><ekstensi>`. Service memanggil provider melalui token; provider menggunakan Supabase SDK untuk mengirim buffer ke bucket `portfolio-web-images`. Response memuat `key` dan `publicUrl`. `file.buffer` adalah isi byte yang diunggah, sedangkan `key` adalah identitas/path object di bucket. `getPublicUrl()` membentuk URL dari bucket dan key; keberhasilan akses publik tetap mengikuti konfigurasi akses bucket Supabase.
+
+### Mencoba upload lewat Postman
+
+| Pengaturan | Nilai |
+| ---------- | ----- |
+| Method | `POST` |
+| URL | `http://localhost:3000/api/storage/upload` (sesuaikan host/port) |
+| Authorization | Bearer JWT admin yang valid |
+| Body | `form-data` |
+| Key / Type | `file` / `File` |
+| Batas ukuran | 5 MiB |
+| MIME yang diterima controller | `image/jpeg`, `image/png`, `image/webp` |
+
+Controller memverifikasi MIME yang dilaporkan request, bukan konten file melalui pemeriksaan signature/magic bytes. Endpoint tidak mempunyai validasi ukuran tambahan selain batas Multer.
+
+Response sukses sesuai implementasi:
+
+```json
+{
+  "key": "uploads/<uuid>.png",
+  "publicUrl": "https://<project>.supabase.co/storage/v1/object/public/portfolio-web-images/uploads/<uuid>.png"
+}
+```
+
+Nilai di atas contoh bentuk response, bukan credential atau URL project aktual. Dua masalah yang pernah ditemukan saat mencoba fitur ini: nama field form-data salah (misalnya `test`, seharusnya `file`) membuat file tidak diterima; dan upload menggunakan Publishable Key gagal karena kebijakan RLS. Upload berhasil setelah backend memakai Supabase Secret Key. Publishable Key memang untuk konteks client dan tidak memberi backend hak istimewa; Secret Key adalah credential server yang memiliki kewenangan tinggi/bypass kebijakan RLS. Simpan Secret Key hanya di konfigurasi backend seperti `SUPABASE_SECRET_KEY`; jangan masukkan ke frontend, README, log, atau Git. Key tidak ditampilkan di dokumentasi ini.
 
 ## Hal yang perlu diperiksa manual
 

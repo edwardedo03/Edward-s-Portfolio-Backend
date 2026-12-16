@@ -10,6 +10,7 @@ import { ProjectImagesModule } from './project-images/project-images.module.js';
 import { CertificateImagesModule } from './certificate-images/certificate-images.module.js';
 import { PersonalDataModule } from './personal-data/personal-data.module.js';
 import { AuthModule } from './auth/auth.module.js';
+import { StorageModule } from './storage/storage.module.js';
 
 @Module({
   imports: [
@@ -21,6 +22,7 @@ import { AuthModule } from './auth/auth.module.js';
     CertificateImagesModule,
     PersonalDataModule,
     AuthModule,
+    StorageModule,
   ],
   controllers: [AppController, HealthController],
   providers: [AppService],
