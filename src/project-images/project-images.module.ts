@@ -8,5 +8,6 @@ import { StorageModule } from '../storage/storage.module.js';
   imports: [PrismaModule, StorageModule], // perlu import StorageModule karena StorageModule mengexport StorageService, dan StorageService dibutuhkan endpoint project-images / certificate-images untuk bisa upload file juga
   controllers: [ProjectImagesController],
   providers: [ProjectImagesService],
+  exports: [ProjectImagesService],
 })
 export class ProjectImagesModule {}

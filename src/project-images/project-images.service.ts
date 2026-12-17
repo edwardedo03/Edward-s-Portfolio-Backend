@@ -5,7 +5,7 @@ import { CreateProjectImageDto } from './dto/create-project-image.dto.js';
 import { UpdateProjectImageDto } from './dto/update-project-image.dto.js';
 import { StorageService } from '../storage/storage.service.js';
 import { randomUUID } from 'node:crypto';
-import { extname } from 'node:path';
+import { extname, parse } from 'node:path';
 
 function serializeProjectImage<
   T extends {
@@ -163,17 +163,102 @@ export class ProjectImagesService {
   }
 
   async delete(id: string) {
+    // hapus langsung ngarah ke id image
     const imageId = parseBigIntId(id);
     const existingImage = await this.prisma.projectImage.findUnique({
       where: { id: imageId },
     });
 
     if (!existingImage) {
+      // cek ada ga imagenya
       throw new NotFoundException(`Project image ${id} not found`);
     }
 
-    await this.prisma.projectImage.delete({ where: { id: imageId } });
-    return { message: `Project image ${id} has been deleted` };
+    await this.prisma.projectImage.delete({ where: { id: imageId } }); // hapus project iamgesnya yg id nya sekian di postgreSQL
+
+    if (existingImage.storageKey) {
+      try {
+        await this.storageService.delete(existingImage.storageKey); // hapus image di storagenya
+        return { message: `Project image ${id} has been deleted` };
+      } catch (error) {
+        this.logger.error(
+          `Failed to delete storage file: ${existingImage.storageKey}`,
+          error instanceof Error ? error.stack : undefined,
+        );
+
+        return {
+          message: `Project image ${id} metadata has been deleted, but storage cleanup failed`,
+          storageDeleted: false,
+        };
+      }
+    }
+  }
+
+  async deleteByProject(idProject: string, imageId: string) {
+    // hapus image tapi liat dari projectnya dulu
+    const projectId = parseBigIntId(idProject); // parsing id project
+    const parsedImageId = parseBigIntId(imageId); // parsing id image
+
+    await this.ensureProjectExists(projectId); // cek projectnya ada atau ga
+
+    const existingImage = await this.prisma.projectImage.findFirst({
+      // dari parameter kan dapet id project dan id image, cari dulu yang mana imagenya
+      where: {
+        id: parsedImageId,
+        idProject: projectId,
+      },
+    });
+
+    if (!existingImage) {
+      // kalo ga ada throw ga ketemu
+      throw new NotFoundException('Project image not found in this project');
+    }
+
+    await this.prisma.projectImage.delete({
+      // hapus path imagenya di postgreSQL
+      where: {
+        id: parsedImageId,
+      },
+    });
+
+    if (existingImage.storageKey) {
+      try {
+        await this.storageService.delete(existingImage.storageKey); // hapus image di storagenya
+      } catch (error) {
+        this.logger.error(
+          `Failed to delete storage object: ${existingImage.storageKey}`,
+          error instanceof Error ? error.stack : String(error),
+        );
+
+        return {
+          message: 'Image record deleted, but storage cleanup failed',
+          storageDeleted: false,
+        };
+      }
+    }
+
+    return {
+      message: 'Project image successfully deleted',
+      storageDeleted: existingImage.storageKey ? true : null,
+    };
+  }
+
+  async selectByProject(idProject: string) {
+    // function buat ambil seluruh gambar dengan id project yang kita tentuin
+    const projectId = parseBigIntId(idProject);
+
+    await this.ensureProjectExists(projectId);
+
+    const images = await this.prisma.projectImage.findMany({
+      where: {
+        idProject: projectId,
+      },
+      orderBy: {
+        id: 'asc',
+      },
+    });
+
+    return images.map(serializeProjectImage);
   }
 
   private async ensureProjectExists(id: bigint) {

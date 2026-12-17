@@ -22,6 +22,7 @@
 - [P. Menjalankan Backend](#p-menjalankan-backend)
 - [Q. Arsitektur Saat Ini dan Rencana](#q-arsitektur-saat-ini-dan-rencana)
 - [R. File Upload, Storage Provider, dan Dependency Injection](#r-file-upload-storage-provider-dan-dependency-injection)
+- [S. Integrasi Project Images dengan Supabase Storage](#s-integrasi-project-images-dengan-supabase-storage)
 
 ## A. Ringkasan Project
 
@@ -922,3 +923,183 @@ Nilai di atas contoh bentuk response, bukan credential atau URL project aktual. 
 3. Konfigurasikan seed command/runtime sebelum mencoba membuat admin melalui seed.
 4. Swagger belum mendaftarkan bearer scheme, sehingga route protected belum dapat diotorisasi melalui Swagger UI.
 5. Pastikan frontend memang akan tetap membaca Supabase langsung atau akan beralih ke NestJS API.
+
+## S. Integrasi Project Images dengan Supabase Storage
+
+Bagian ini mendokumentasikan alur khusus gambar proyek melalui route bertingkat `/api/projects/:id/images`. Route ini memakai `ProjectImagesService` untuk menghubungkan record `ProjectImage` di PostgreSQL dengan object di Supabase Storage. Implementasi saat ini menggunakan bucket yang dikonfigurasi melalui `SUPABASE_STORAGE_BUCKET` (nilai yang dipakai pada contoh repository sebelumnya adalah `portfolio-web-images`).
+
+### Arsitektur dan pembagian tanggung jawab
+
+| Komponen | Tanggung jawab pada alur gambar proyek |
+| -------- | -------------------------------------- |
+| `ProjectsController` | Menyediakan route bertingkat untuk mengambil, mengunggah, dan menghapus gambar milik proyek. Controller memeriksa file upload dan meneruskan pekerjaan ke `ProjectImagesService`. |
+| `ProjectsService` | Mengelola operasi data proyek dan menyertakan relasi `images` pada hasil baca proyek. Operasi gambar bertingkat ditangani oleh `ProjectImagesService`. |
+| `ProjectImagesService` | Menjalankan aturan bisnis gambar: memastikan proyek ada, membentuk storage key, menyimpan metadata Prisma, mengambil gambar berdasarkan proyek, serta menghapus record dan object terkait. |
+| `ProjectImagesModule` | Mendaftarkan dan mengekspor `ProjectImagesService`, serta mengimpor `PrismaModule` dan `StorageModule`. |
+| `StorageService` | Meneruskan upload dan delete kepada provider storage melalui token `STORAGE_PROVIDER`. |
+| `StorageProvider` | Kontrak untuk operasi `upload`, `delete`, dan `getPublicUrl`; interface ini tidak menjadi token runtime NestJS. |
+| `SupabaseStorageProvider` | Implementasi aktif kontrak yang memakai Supabase SDK dan konfigurasi server untuk mengelola object di bucket. |
+
+`ProjectsModule` mengimpor `ProjectImagesModule`, yang mengekspor `ProjectImagesService`. Karena itu NestJS dapat menyuntikkan service tersebut ke constructor `ProjectsController`. Controller tetap menjadi lapisan HTTP, sementara logika bisnis dan akses storage/database berada di service.
+
+### Model database dan `storageKey`
+
+Dalam Prisma, `Project` memiliki relasi `images ProjectImage[]`. `ProjectImage.idProject` menjadi foreign key opsional yang menunjuk ke `Project.id`; saat sebuah proyek dihapus, relasi database menghapus record gambar terkait melalui `onDelete: Cascade`.
+
+| Field | Tujuan |
+| ----- | ------ |
+| `id` | ID unik gambar, bertipe `BigInt`. |
+| `idProject` | ID proyek pemilik gambar; nullable pada schema, tetapi upload bertingkat mengisinya dengan ID proyek yang dipilih. |
+| `imageUrl` | URL publik untuk menampilkan gambar. |
+| `imageName` | Nama file asli yang dikirim client. |
+| `storageKey` | Path object di dalam bucket Supabase, misalnya `projects/NutriLens/<uuid>.png`. |
+| `sort` | Nilai urutan opsional bertipe `Decimal`. |
+
+`imageUrl` dan `storageKey` menyimpan dua hal berbeda: client memakai URL untuk membaca/menampilkan gambar, sedangkan backend memerlukan key object untuk menghapus file dari bucket. URL tidak dipakai sebagai alamat penghapusan. Pada upload, keduanya disimpan bersama metadata `imageName` dan `idProject`. Record lama atau yang dibuat melalui operasi metadata manual dapat memiliki `storageKey` bernilai `null`.
+
+### Struktur key di Supabase Storage
+
+Upload project image membentuk key dengan pola berikut:
+
+```text
+projects/<nama-proyek>/<UUID><ekstensi-asli-lowercase>
+```
+
+Service mengambil nama proyek, menghapus spasi di awal/akhir, lalu mengganti setiap rangkaian whitespace dengan tanda hubung. Ekstensi diambil dari nama file asli dan diubah menjadi huruf kecil; nama file object dibuat dengan `randomUUID()` agar unik. Contohnya:
+
+```text
+portfolio-web-images/             # bucket, bukan bagian dari key
+└── projects/                      # prefix object
+    ├── NutriLens/<uuid>.png
+    ├── Bank-Sampah/<uuid>.jpg
+    └── First-Game-Development/<uuid>.webp
+```
+
+Ini contoh ilustratif, bukan daftar file yang benar-benar ada. Supabase Storage menyimpan object dengan key seperti `projects/NutriLens/<uuid>.png`; tampilan folder hanya representasi dari prefix key, bukan direktori fisik. Nama bucket ditentukan konfigurasi provider.
+
+Schema mengizinkan `Project.projectName` bernilai `null`. Kode saat ini tidak menetapkan fallback khusus: jika nilainya `null`, interpolasi string menghasilkan segmen `undefined` (contoh `projects/undefined/<uuid>.png`); nama kosong menghasilkan segmen folder kosong. Ini perilaku implementasi sekarang, bukan folder default yang dikonfigurasi.
+
+### Endpoint gambar proyek bertingkat
+
+| Method | Endpoint | Deskripsi | Authentication |
+| ------ | -------- | --------- | -------------- |
+| `GET` | `/api/projects/:id/images` | Mengambil gambar milik proyek. | Public |
+| `POST` | `/api/projects/:id/images/upload` | Mengunggah file dan membuat record gambar untuk proyek. | JWT required |
+| `DELETE` | `/api/projects/:id/images/:imageId` | Menghapus gambar yang dimiliki proyek tersebut. | JWT required |
+
+Controller memasang `JwtAuthGuard` pada route POST dan DELETE. Route GET tidak memasang guard. ID diparse oleh `parseBigIntId()`, yang menolak ID yang tidak valid sebelum query database.
+
+#### GET gambar proyek
+
+`ProjectImagesService.selectByProject()` memvalidasi ID, memastikan proyek masih ada, lalu menjalankan `findMany()` dengan filter `idProject` dan urutan `id` menaik. Hasilnya diserialisasi sebelum dikembalikan: `id` dan `idProject` bertipe `BigInt` diubah menjadi string, sedangkan `sort` bertipe Prisma Decimal diubah menjadi string (atau `null`). Konversi ini membuat nilai tersebut aman dikirim sebagai JSON.
+
+#### POST upload gambar
+
+Request memakai `multipart/form-data`. `FileInterceptor('file')` hanya membaca file dari field bernama `file`, jadi nama key form-data harus tepat `file`. Multer membatasi ukuran menjadi `5 * 1024 * 1024` byte (5 MiB). Controller menerima MIME `image/jpeg`, `image/png`, dan `image/webp`, lalu meneruskan ID proyek, `file.buffer`, nama file asli, dan MIME ke `ProjectImagesService.upload()`. Pemeriksaan format ini melihat MIME yang dilaporkan request; kode belum memeriksa signature isi file.
+
+Service memastikan proyek ada, membentuk key berbasis nama proyek dan UUID, lalu memanggil `StorageService.upload()`. Provider mengunggah buffer ke Supabase dan menghasilkan `key` serta `publicUrl`. Service menyimpan URL sebagai `imageUrl`, key sebagai `storageKey`, dan metadata file di PostgreSQL. Jika pembuatan record Prisma gagal setelah file berhasil diunggah, service mencoba menghapus object tersebut; kegagalan cleanup dicatat ke log, lalu error database tetap dilempar.
+
+#### DELETE gambar proyek
+
+Route menerima `id` proyek dan `imageId` gambar. Service memvalidasi keduanya, memastikan proyek ada, lalu menggunakan `findFirst()` dengan syarat `id` dan `idProject` cocok sekaligus. Jika gambar tidak dimiliki proyek pada URL, service mengembalikan 404 tanpa menghapusnya. Pemeriksaan kepemilikan ini mencegah URL dengan ID gambar proyek lain menghapus gambar tersebut.
+
+Setelah record gambar dihapus dari database, service memakai `storageKey` untuk menghapus object dari Supabase. Karena urutannya database dahulu, kegagalan penghapusan object tidak mengembalikan record gambar yang sudah terhapus. Response menyatakan hasil cleanup melalui `storageDeleted`:
+
+| Nilai | Arti |
+| ----- | ---- |
+| `true` | Key tersedia dan object berhasil dihapus dari storage. |
+| `false` | Record database telah dihapus, tetapi penghapusan object gagal; error dicatat di log. |
+| `null` | Record tidak memiliki `storageKey`, sehingga tidak ada object yang dicoba untuk dihapus. |
+
+### Contoh pemakaian melalui Postman
+
+Ambil gambar proyek 12 (tanpa autentikasi):
+
+```http
+GET http://localhost:3000/api/projects/12/images
+```
+
+Upload file ke proyek 12 (gunakan JWT valid):
+
+```http
+POST http://localhost:3000/api/projects/12/images/upload
+Authorization: Bearer <JWT_TOKEN>
+Content-Type: multipart/form-data
+```
+
+Di bagian Body pilih `form-data`, lalu buat key `file` bertipe `File` dan pilih gambar JPEG, PNG, atau WebP berukuran maksimal 5 MiB. `<JWT_TOKEN>` adalah placeholder, bukan token yang dapat dipakai.
+
+Hapus gambar 25 dari proyek 12 (gunakan JWT valid):
+
+```http
+DELETE http://localhost:3000/api/projects/12/images/25
+Authorization: Bearer <JWT_TOKEN>
+```
+
+Angka `12` adalah ID proyek pada `projects.id`; angka `25` adalah ID gambar pada `project_images.id`. Jika gambar 25 ada tetapi terhubung ke proyek lain, endpoint ini menjawab 404 `Project image not found in this project` dan tidak menghapus gambar tersebut.
+
+### Contoh struktur response
+
+Contoh berikut memakai nilai ilustratif. Properti metadata nullable pada model dapat bernilai `null`.
+
+GET mengembalikan array gambar:
+
+```json
+[
+  {
+    "id": "25",
+    "idProject": "12",
+    "imageUrl": "https://example.supabase.co/storage/v1/object/public/portfolio-web-images/projects/NutriLens/uuid.png",
+    "storageKey": "projects/NutriLens/uuid.png",
+    "imageName": "nutrition-dashboard.png",
+    "sort": null
+  }
+]
+```
+
+POST mengembalikan record yang baru dibuat dengan bentuk yang sama:
+
+```json
+{
+  "id": "25",
+  "idProject": "12",
+  "imageUrl": "https://example.supabase.co/storage/v1/object/public/portfolio-web-images/projects/NutriLens/uuid.png",
+  "storageKey": "projects/NutriLens/uuid.png",
+  "imageName": "nutrition-dashboard.png",
+  "sort": null
+}
+```
+
+DELETE dengan cleanup storage berhasil:
+
+```json
+{
+  "message": "Project image successfully deleted",
+  "storageDeleted": true
+}
+```
+
+Jika penghapusan storage gagal, `storageDeleted` bernilai `false`; jika record tidak memiliki `storageKey`, nilainya `null`. Pesan untuk dua keadaan tersebut juga berbeda sesuai hasil dari service.
+
+### Alur dashboard admin yang direncanakan
+
+Alur berikut adalah rencana integrasi frontend/admin; repository belum menunjukkan dashboard yang menggunakan endpoint bertingkat ini:
+
+1. Admin membuka halaman pengelolaan Projects.
+2. Admin memilih sebuah proyek.
+3. Frontend meminta `GET /api/projects/:id/images`.
+4. Admin melihat gambar yang terkait dengan proyek tersebut.
+5. Admin mengunggah gambar melalui `POST /api/projects/:id/images/upload`.
+6. Admin menghapus gambar terpilih melalui `DELETE /api/projects/:id/images/:imageId`.
+
+Route bertingkat selalu membawa konteks proyek saat mengambil atau menghapus gambar, sehingga kepemilikan lebih jelas dan dapat divalidasi oleh backend daripada mengandalkan ID gambar saja.
+
+### Status implementasi dan pengembangan
+
+**Sudah diimplementasikan:** pengambilan gambar berdasarkan ID proyek, upload dan delete melalui route bertingkat, validasi kepemilikan sebelum delete, integrasi Supabase Storage, penyimpanan `storageKey` dan `imageUrl`, serta key yang dikelompokkan berdasarkan nama proyek. Source juga mencoba cleanup object jika insert metadata gagal.
+
+**Cakupan tes:** tidak ditemukan file tes khusus untuk `ProjectImagesService` atau endpoint Project Images di repository yang diperiksa; daftar fitur di atas menjelaskan dukungan source code dan tidak menyatakan bahwa semuanya telah diverifikasi oleh automated test.
+
+**Rencana perbaikan:** menghapus object storage saat proyek dihapus (penghapusan proyek saat ini menghapus relasi database melalui cascade, tetapi `ProjectsService.delete()` tidak menghapus object Supabase), menerapkan pola storage serupa ke Certificate Images, memeriksa signature file sebenarnya, memperkuat konsistensi database/storage dan retry cleanup, serta menambah automated test.
+
+Dependency yang digunakan fitur ini sudah tercatat dan dijelaskan pada bagian [Multer dan HTTP file upload](#multer-dan-http-file-upload): `@nestjs/platform-express` menyediakan interceptor/Multer, `@types/multer` menyediakan deklarasi tipe, dan `@supabase/supabase-js` adalah SDK storage. `class-validator` dan `class-transformer` dipakai pada validasi DTO API, bukan pada validasi file upload bertingkat ini. Tidak perlu menambah instruksi instalasi baru untuk package tersebut.
