@@ -63,7 +63,7 @@ export class SupabaseStorageProvider implements StorageProvider {
     };
   }
 
-  // penjelasannay bisa liat di upload, mirip mirip
+  // penjelasannya bisa liat di upload, mirip mirip
   async delete(key: string): Promise<void> {
     const { error } = await this.supabase.storage
       .from(this.bucket)

@@ -49,11 +49,12 @@ model Project {
 }
 
 model ProjectImage {
-  id        BigInt   @id @default(autoincrement())
-  idProject BigInt?  @map("id_project")
-  imageUrl  String?  @map("image_url")
-  imageName String?  @map("image_name")
-  sort      Decimal?
+  id         BigInt   @id @default(autoincrement())
+  idProject  BigInt?  @map("id_project")
+  imageUrl   String?  @map("image_url")
+  storageKey String?  @map("storage_key")
+  imageName  String?  @map("image_name")
+  sort       Decimal?
 
   project Project? @relation(fields: [idProject], references: [id], onDelete: Cascade, onUpdate: NoAction)
 
@@ -78,6 +79,7 @@ model CertificateImage {
   id            BigInt   @id @default(autoincrement())
   idCertificate BigInt?  @map("id_certificate")
   imageUrl      String?  @map("image_url")
+  storageKey    String?  @map("storage_key")
   imageName     String?  @map("image_name")
   sort          Decimal?
 

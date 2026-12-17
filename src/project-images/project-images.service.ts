@@ -1,11 +1,18 @@
-import { Injectable, NotFoundException } from '@nestjs/common';
+import { Injectable, NotFoundException, Logger } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { parseBigIntId } from '../common/parse-bigint-id.js';
 import { CreateProjectImageDto } from './dto/create-project-image.dto.js';
 import { UpdateProjectImageDto } from './dto/update-project-image.dto.js';
+import { StorageService } from '../storage/storage.service.js';
+import { randomUUID } from 'node:crypto';
+import { extname } from 'node:path';
 
 function serializeProjectImage<
-  T extends { id: bigint; idProject: bigint | null; sort: { toString(): string } | null },
+  T extends {
+    id: bigint;
+    idProject: bigint | null;
+    sort: { toString(): string } | null;
+  },
 >(image: T) {
   return {
     ...image,
@@ -17,7 +24,78 @@ function serializeProjectImage<
 
 @Injectable()
 export class ProjectImagesService {
-  constructor(private readonly prisma: PrismaService) {}
+  private readonly logger = new Logger(ProjectImagesService.name);
+
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly storageService: StorageService,
+  ) {}
+
+  async upload(
+    // fungsi buat upload image sekalian naro metadata di postgreSQL nya
+    idProject: string,
+    file: Buffer,
+    originalName: string,
+    contentType: string,
+  ) {
+    const projectId = parseBigIntId(idProject);
+
+    await this.ensureProjectExists(projectId); // kalo ga ada langsung ke return
+
+    const project = await this.prisma.project.findUnique({
+      where: { id: projectId },
+      select: {
+        id: true,
+        projectName: true,
+      },
+    });
+
+    if (!project) {
+      throw new NotFoundException(`Project with ID ${idProject} not found`);
+    }
+
+    const projectName = project.projectName?.trim().replace(/\s+/g, '-');
+
+    const extension = extname(originalName).toLowerCase();
+    const key = `projects/${projectName}/${randomUUID()}${extension}`; // ini object key nya, contoh: projects/12/550e8400-e29b-41d4-a716-446655440000.png
+    // randomUUID digunakan agar nama file unique dan ga bentrok dengan file lain
+
+    // projects disitu menentukan akan masuk ke folder mana di supabase storagenya
+
+    const uploaded = await this.storageService.upload(file, key, contentType); // ngambil fungsi upload dari StorageService
+
+    // contoh isi uploaded: {
+    //   "key": "projects/12/550e8400-e29b-41d4-a716-446655440000.png",
+    //   "publicUrl": "https://your-project.supabase.co/storage/v1/object/public/..."
+    // }
+
+    try {
+      const image = await this.prisma.projectImage.create({
+        // simpen metadata
+        data: {
+          idProject: projectId,
+          imageUrl: uploaded.publicUrl,
+          storageKey: uploaded.key,
+          imageName: originalName,
+          sort: null,
+        },
+      });
+
+      return serializeProjectImage(image);
+    } catch (error) {
+      try {
+        // kalo gagal maka hapus file dan key yg tadi
+        await this.storageService.delete(uploaded.key);
+      } catch (cleanUpError) {
+        this.logger.error(
+          'Failed to clean up uploaded project image',
+          cleanUpError instanceof Error ? cleanUpError.stack : undefined,
+        );
+      }
+
+      throw error;
+    }
+  }
 
   async create(dto: CreateProjectImageDto) {
     const idProject =
@@ -99,6 +177,7 @@ export class ProjectImagesService {
   }
 
   private async ensureProjectExists(id: bigint) {
+    // cek proyek dengan id tersebut ada ngga
     const project = await this.prisma.project.findUnique({ where: { id } });
     if (!project) throw new NotFoundException(`Project ${id} not found`);
   }
