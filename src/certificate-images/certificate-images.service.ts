@@ -1,8 +1,11 @@
-import { Injectable, NotFoundException } from '@nestjs/common';
+import { Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { parseBigIntId } from '../common/parse-bigint-id.js';
 import { CreateCertificateImageDto } from './dto/create-certificate-image.dto.js';
 import { UpdateCertificateImageDto } from './dto/update-certificate-image.dto.js';
+import { StorageService } from '../storage/storage.service.js';
+import { randomUUID } from 'node:crypto';
+import { extname } from 'node:path';
 
 function serializeCertificateImage<
   T extends {
@@ -22,7 +25,86 @@ function serializeCertificateImage<
 
 @Injectable()
 export class CertificateImagesService {
-  constructor(private readonly prisma: PrismaService) {}
+  private readonly logger = new Logger(CertificateImagesService.name);
+
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly storageService: StorageService,
+  ) {}
+
+  async upload(
+    idCertificate: string,
+    file: Buffer,
+    originalName: string,
+    contentType: string,
+  ) {
+    const certificateId = parseBigIntId(idCertificate);
+    const certificate = await this.prisma.certificate.findUnique({
+      where: { id: certificateId },
+      select: { certificateName: true },
+    });
+    if (!certificate) {
+      throw new NotFoundException(
+        `Certificate with ID ${idCertificate} not found`,
+      );
+    }
+
+    const folder =
+      certificate.certificateName?.trim().replace(/\s+/g, '-') || idCertificate;
+    const key = `certificates/${folder}/${randomUUID()}${extname(originalName).toLowerCase()}`;
+    const uploaded = await this.storageService.upload(file, key, contentType);
+
+    try {
+      const image = await this.prisma.certificateImage.create({
+        data: {
+          idCertificate: certificateId,
+          imageUrl: uploaded.publicUrl,
+          storageKey: uploaded.key,
+          imageName: originalName,
+          sort: null,
+        },
+      });
+      return serializeCertificateImage(image);
+    } catch (error) {
+      try {
+        await this.storageService.delete(uploaded.key);
+      } catch (cleanupError) {
+        this.logger.error(
+          'Failed to clean up uploaded certificate image',
+          cleanupError instanceof Error ? cleanupError.stack : undefined,
+        );
+      }
+      throw error;
+    }
+  }
+
+  async selectByCertificate(idCertificate: string) {
+    const certificateId = parseBigIntId(idCertificate);
+    await this.ensureCertificateExists(certificateId);
+
+    const images = await this.prisma.certificateImage.findMany({
+      where: { idCertificate: certificateId },
+      orderBy: { id: 'asc' },
+    });
+    return images.map(serializeCertificateImage);
+  }
+
+  async deleteByCertificate(idCertificate: string, imageId: string) {
+    const certificateId = parseBigIntId(idCertificate);
+    const parsedImageId = parseBigIntId(imageId);
+    await this.ensureCertificateExists(certificateId);
+
+    const image = await this.prisma.certificateImage.findFirst({
+      where: { id: parsedImageId, idCertificate: certificateId },
+    });
+    if (!image) {
+      throw new NotFoundException(
+        'Certificate image not found in this certificate',
+      );
+    }
+
+    return this.deleteImage(image, imageId);
+  }
 
   async create(dto: CreateCertificateImageDto) {
     const idCertificate = // ini id certificate bukan gambar certificate, jadi harus di parse ke bigint kalo ada
@@ -107,8 +189,48 @@ export class CertificateImagesService {
       throw new NotFoundException(`Certificate image ${id} not found`);
     }
 
-    await this.prisma.certificateImage.delete({ where: { id: imageId } });
-    return { message: `Certificate image ${id} has been deleted` };
+    return this.deleteImage(existingImage, id);
+  }
+
+  async cleanupStorageByCertificate(idCertificate: string) {
+    const certificateId = parseBigIntId(idCertificate);
+    const images = await this.prisma.certificateImage.findMany({
+      where: { idCertificate: certificateId },
+      select: { storageKey: true },
+    });
+
+    for (const image of images) {
+      if (image.storageKey) await this.storageService.delete(image.storageKey);
+    }
+
+    return { deletedFiles: images.filter((image) => image.storageKey).length };
+  }
+
+  private async deleteImage(
+    image: { id: bigint; storageKey: string | null },
+    id: string,
+  ) {
+    await this.prisma.certificateImage.delete({ where: { id: image.id } });
+
+    if (image.storageKey) {
+      try {
+        await this.storageService.delete(image.storageKey);
+      } catch (error) {
+        this.logger.error(
+          `Failed to delete storage object: ${image.storageKey}`,
+          error instanceof Error ? error.stack : String(error),
+        );
+        return {
+          message: `Certificate image ${id} metadata has been deleted, but storage cleanup failed`,
+          storageDeleted: false,
+        };
+      }
+    }
+
+    return {
+      message: `Certificate image ${id} has been deleted`,
+      storageDeleted: image.storageKey ? true : null,
+    };
   }
 
   private async ensureCertificateExists(id: bigint) {

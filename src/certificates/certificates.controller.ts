@@ -7,18 +7,31 @@ import {
   Param,
   Patch,
   Post,
+  UploadedFile,
   UseGuards,
+  UseInterceptors,
 } from '@nestjs/common';
 import { CreateCertificateDto } from './dto/create-certificate.dto.js';
 import { UpdateCertificateDto } from './dto/update-certificate.dto.js';
 import { CertificatesService } from './certificates.service.js';
-import { ApiOperation, ApiResponse, ApiTags } from '@nestjs/swagger';
+import {
+  ApiBody,
+  ApiConsumes,
+  ApiOperation,
+  ApiResponse,
+  ApiTags,
+} from '@nestjs/swagger';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard.js';
+import { CertificateImagesService } from '../certificate-images/certificate-images.service.js';
+import { FileInterceptor } from '@nestjs/platform-express';
 
 @ApiTags('certificates')
 @Controller('certificates')
 export class CertificatesController {
-  constructor(private readonly certificatesService: CertificatesService) {}
+  constructor(
+    private readonly certificatesService: CertificatesService,
+    private readonly certificateImagesService: CertificateImagesService,
+  ) {}
 
   @Post()
   @UseGuards(JwtAuthGuard)
@@ -73,6 +86,69 @@ export class CertificatesController {
   @ApiResponse({ status: 404, description: 'Certificate not found' })
   delete(@Param('id') id: string) {
     return this.certificatesService.delete(id);
+  }
+
+  @Get(':id/images')
+  @ApiOperation({ summary: 'Get all images of a certificate' })
+  @ApiResponse({
+    status: 200,
+    description: 'Certificate images successfully retrieved',
+  })
+  selectCertificateImages(@Param('id') id: string) {
+    return this.certificateImagesService.selectByCertificate(id);
+  }
+
+  @Post(':id/images/upload')
+  @UseGuards(JwtAuthGuard)
+  @UseInterceptors(
+    FileInterceptor('file', { limits: { fileSize: 5 * 1024 * 1024 } }),
+  )
+  @ApiOperation({ summary: 'Upload an image to a certificate' })
+  @ApiConsumes('multipart/form-data')
+  @ApiBody({
+    schema: {
+      type: 'object',
+      required: ['file'],
+      properties: { file: { type: 'string', format: 'binary' } },
+    },
+  })
+  @ApiResponse({
+    status: 201,
+    description: 'Certificate image successfully uploaded',
+  })
+  async uploadCertificateImage(
+    @Param('id') id: string,
+    @UploadedFile() file: Express.Multer.File,
+  ) {
+    if (!file) throw new BadRequestException('File is required');
+    if (!['image/jpeg', 'image/png', 'image/webp'].includes(file.mimetype)) {
+      throw new BadRequestException('Unsupported image format');
+    }
+
+    return this.certificateImagesService.upload(
+      id,
+      file.buffer,
+      file.originalname,
+      file.mimetype,
+    );
+  }
+
+  @Delete(':id/images/:imageId')
+  @UseGuards(JwtAuthGuard)
+  @ApiOperation({ summary: 'Delete an image from a certificate' })
+  @ApiResponse({
+    status: 200,
+    description: 'Certificate image successfully deleted',
+  })
+  @ApiResponse({
+    status: 404,
+    description: 'Certificate image not found in this certificate',
+  })
+  deleteCertificateImage(
+    @Param('id') id: string,
+    @Param('imageId') imageId: string,
+  ) {
+    return this.certificateImagesService.deleteByCertificate(id, imageId);
   }
 }
 

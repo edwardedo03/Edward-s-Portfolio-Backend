@@ -3,6 +3,7 @@ import { PrismaService } from '../prisma/prisma.service.js';
 import { parseBigIntId } from '../common/parse-bigint-id.js';
 import { CreateCertificateDto } from './dto/create-certificate.dto.js';
 import { UpdateCertificateDto } from './dto/update-certificate.dto.js';
+import { CertificateImagesService } from '../certificate-images/certificate-images.service.js';
 
 function serializeCertificate<
   T extends {
@@ -30,7 +31,10 @@ function serializeCertificate<
 
 @Injectable()
 export class CertificatesService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly certificateImagesService: CertificateImagesService,
+  ) {}
 
   async create(dto: CreateCertificateDto) {
     const certificate = await this.prisma.certificate.create({
@@ -113,6 +117,8 @@ export class CertificatesService {
     if (!existingCertificate) {
       throw new NotFoundException(`Certificate with ID ${id} not found`);
     }
+
+    await this.certificateImagesService.cleanupStorageByCertificate(id);
 
     await this.prisma.certificate.delete({ where: { id: certificateId } });
 

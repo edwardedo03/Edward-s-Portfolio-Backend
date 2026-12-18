@@ -23,6 +23,7 @@
 - [Q. Arsitektur Saat Ini dan Rencana](#q-arsitektur-saat-ini-dan-rencana)
 - [R. File Upload, Storage Provider, dan Dependency Injection](#r-file-upload-storage-provider-dan-dependency-injection)
 - [S. Integrasi Project Images dengan Supabase Storage](#s-integrasi-project-images-dengan-supabase-storage)
+- [T. Integrasi Certificate Images dengan Supabase Storage](#t-integrasi-certificate-images-dengan-supabase-storage)
 
 ## A. Ringkasan Project
 
@@ -1100,6 +1101,29 @@ Route bertingkat selalu membawa konteks proyek saat mengambil atau menghapus gam
 
 **Cakupan tes:** tidak ditemukan file tes khusus untuk `ProjectImagesService` atau endpoint Project Images di repository yang diperiksa; daftar fitur di atas menjelaskan dukungan source code dan tidak menyatakan bahwa semuanya telah diverifikasi oleh automated test.
 
-**Rencana perbaikan:** menghapus object storage saat proyek dihapus (penghapusan proyek saat ini menghapus relasi database melalui cascade, tetapi `ProjectsService.delete()` tidak menghapus object Supabase), menerapkan pola storage serupa ke Certificate Images, memeriksa signature file sebenarnya, memperkuat konsistensi database/storage dan retry cleanup, serta menambah automated test.
+**Rencana perbaikan:** menghapus object storage saat proyek dihapus (penghapusan proyek saat ini menghapus relasi database melalui cascade, tetapi `ProjectsService.delete()` tidak menghapus object Supabase), memeriksa signature file sebenarnya, memperkuat konsistensi database/storage dan retry cleanup, serta menambah automated test.
 
 Dependency yang digunakan fitur ini sudah tercatat dan dijelaskan pada bagian [Multer dan HTTP file upload](#multer-dan-http-file-upload): `@nestjs/platform-express` menyediakan interceptor/Multer, `@types/multer` menyediakan deklarasi tipe, dan `@supabase/supabase-js` adalah SDK storage. `class-validator` dan `class-transformer` dipakai pada validasi DTO API, bukan pada validasi file upload bertingkat ini. Tidak perlu menambah instruksi instalasi baru untuk package tersebut.
+
+## T. Integrasi Certificate Images dengan Supabase Storage
+
+`CertificateImagesService` memakai `StorageService` yang sama dengan Project Images. Field nullable `CertificateImage.storageKey` dipetakan ke `storage_key`; migration `20261217161413_add_project_and_certificate_storage_key` sudah menambahkan kolom ini. Data lama tetap valid karena nilainya boleh `NULL`. Tidak ada migration baru yang diperlukan.
+
+Upload menyimpan file di key `certificates/<nama-sertifikat>/<UUID><ekstensi>` (nama sertifikat mengubah spasi menjadi tanda hubung; ID sertifikat menjadi fallback jika namanya kosong). Record menyimpan URL publik, storage key, nama file asli, dan ID sertifikat. Jika insert database gagal, service mencoba menghapus file yang baru diunggah. ID BigInt dan nilai Decimal diserialisasi sebagai string.
+
+| Method | Endpoint | Auth | Fungsi |
+| ------ | -------- | ---- | ------ |
+| GET | `/api/certificates/:id/images` | Public | Daftar gambar milik sertifikat. |
+| POST | `/api/certificates/:id/images/upload` | JWT | Upload file melalui multipart/form-data, field `file`, maksimum 5 MiB, MIME JPEG/PNG/WebP. |
+| DELETE | `/api/certificates/:id/images/:imageId` | JWT | Hapus gambar setelah memeriksa kepemilikan sertifikat. |
+
+Delete bertingkat menghapus record terlebih dahulu, lalu mencoba menghapus object. Response `storageDeleted` bernilai `true`, `false` jika cleanup gagal, atau `null` jika record tidak mempunyai key. Penghapusan sertifikat mengambil semua key terkait dan membersihkan object sebelum database; kegagalan storage menghentikan penghapusan sertifikat sehingga record dan relasinya tetap ada. Setelah cleanup berhasil Prisma menghapus record gambar melalui relasi `onDelete: Cascade`.
+
+### Postman
+
+- **GET** `http://localhost:3000/api/certificates/12/images` — tanpa token.
+- **POST** `http://localhost:3000/api/certificates/12/images/upload` — Authorization: Bearer Token; Body → form-data; key `file`, type **File**; pilih JPEG, PNG, atau WebP maksimal 5 MiB.
+- **DELETE** `http://localhost:3000/api/certificates/12/images/25` — Authorization: Bearer Token.
+- **DELETE certificate** `http://localhost:3000/api/certificates/12` — Authorization: Bearer Token; uji dengan data test dan pastikan object storage serta record terkait sudah bersih.
+
+Integrasi menggunakan ulang `StorageService`, `StorageModule`, provider Supabase, JWT guard, parser ID, dan pola key Project Images. Validasi format memakai MIME yang dikirim client seperti pola Project Images; signature isi file belum diperiksa. CRUD `/api/certificate-images` yang sudah ada tetap tersedia.
