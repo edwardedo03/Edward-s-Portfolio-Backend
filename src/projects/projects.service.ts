@@ -3,6 +3,7 @@ import { PrismaService } from '../prisma/prisma.service.js';
 import { CreateProjectDto } from './dto/create-project.dto.js';
 import { UpdateProjectDto } from './dto/update-project.dto.js';
 import { parseBigIntId } from '../common/parse-bigint-id.js';
+import { ProjectImagesService } from '../project-images/project-images.service.js';
 
 function serializeProject<
   T extends {
@@ -36,7 +37,10 @@ function parseOptionalDate(value: string | null | undefined) {
 
 @Injectable()
 export class ProjectsService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly projectImageService: ProjectImagesService,
+  ) {}
 
   async create(dto: CreateProjectDto) {
     const project = await this.prisma.project.create({
@@ -111,6 +115,8 @@ export class ProjectsService {
     if (!existingProject) {
       throw new NotFoundException(`Project with ID ${id} not found`);
     }
+
+    await this.projectImageService.cleanupStorageByProject(id);
 
     await this.prisma.project.delete({ where: { id: projectId } });
 

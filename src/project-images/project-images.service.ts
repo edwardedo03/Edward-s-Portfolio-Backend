@@ -243,6 +243,29 @@ export class ProjectImagesService {
     };
   }
 
+  async cleanupStorageByProject(idProject: string) {
+    const projectId = parseBigIntId(idProject);
+
+    const images = await this.prisma.projectImage.findMany({
+      where: {
+        id: projectId,
+      },
+      select: {
+        storageKey: true,
+      },
+    });
+
+    for (const image of images) {
+      if (image.storageKey) {
+        await this.storageService.delete(image.storageKey);
+      }
+    }
+
+    return {
+      deletedFiles: images.filter((image) => image.storageKey).length,
+    };
+  }
+
   async selectByProject(idProject: string) {
     // function buat ambil seluruh gambar dengan id project yang kita tentuin
     const projectId = parseBigIntId(idProject);
