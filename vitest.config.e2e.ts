@@ -4,6 +4,7 @@ export default defineConfig({
   resolve: { tsconfigPaths: true },
   test: {
     globals: true,
+    pool: 'threads',
     root: './',
     include: ['**/*.e2e-spec.ts'],
   },
