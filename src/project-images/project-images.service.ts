@@ -5,7 +5,7 @@ import { CreateProjectImageDto } from './dto/create-project-image.dto.js';
 import { UpdateProjectImageDto } from './dto/update-project-image.dto.js';
 import { StorageService } from '../storage/storage.service.js';
 import { randomUUID } from 'node:crypto';
-import { extname, parse } from 'node:path';
+import { extname } from 'node:path';
 
 function serializeProjectImage<
   T extends {

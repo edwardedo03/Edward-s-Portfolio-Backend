@@ -11,10 +11,17 @@ import { CertificateImagesModule } from './certificate-images/certificate-images
 import { PersonalDataModule } from './personal-data/personal-data.module.js';
 import { AuthModule } from './auth/auth.module.js';
 import { StorageModule } from './storage/storage.module.js';
+import { ThrottlerModule } from '@nestjs/throttler';
 
 @Module({
   imports: [
     ConfigModule.forRoot({ isGlobal: true }),
+    ThrottlerModule.forRoot([
+      {
+        ttl: 60000, // jangka waktu pembatasan = 1 menit
+        limit: 5, // 5 kali percobaan
+      },
+    ]),
     PrismaModule,
     ProjectsModule,
     CertificatesModule,

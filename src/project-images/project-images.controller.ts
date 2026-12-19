@@ -7,17 +7,13 @@ import {
   Param,
   Patch,
   Post,
-  UploadedFile,
   UseGuards,
-  UseInterceptors,
 } from '@nestjs/common';
 import { CreateProjectImageDto } from './dto/create-project-image.dto.js';
 import { UpdateProjectImageDto } from './dto/update-project-image.dto.js';
 import { ProjectImagesService } from './project-images.service.js';
 import { ApiOperation, ApiResponse, ApiTags } from '@nestjs/swagger';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard.js';
-import { FileInterceptor } from '@nestjs/platform-express';
-import { validateImageFile } from '../common/validators/image-file.validator.js';
 
 @ApiTags('project-images')
 @Controller('project-images')
