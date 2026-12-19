@@ -103,7 +103,24 @@ export class CertificateImagesService {
       );
     }
 
-    return this.deleteImage(image, imageId);
+    if (image.storageKey) {
+      try {
+        await this.storageService.delete(image.storageKey);
+      } catch (error) {
+        this.logger.error(
+          `Failed to delete storage object: ${image.storageKey}`,
+          error instanceof Error ? error.stack : String(error),
+        );
+        throw error;
+      }
+    }
+
+    await this.prisma.certificateImage.delete({ where: { id: parsedImageId } });
+
+    return {
+      message: 'Certificate image successfully deleted',
+      storageDeleted: image.storageKey ? true : null,
+    };
   }
 
   async create(dto: CreateCertificateImageDto) {
@@ -189,7 +206,24 @@ export class CertificateImagesService {
       throw new NotFoundException(`Certificate image ${id} not found`);
     }
 
-    return this.deleteImage(existingImage, id);
+    if (existingImage.storageKey) {
+      try {
+        await this.storageService.delete(existingImage.storageKey);
+      } catch (error) {
+        this.logger.error(
+          `Failed to delete storage object: ${existingImage.storageKey}`,
+          error instanceof Error ? error.stack : String(error),
+        );
+        throw error;
+      }
+    }
+
+    await this.prisma.certificateImage.delete({ where: { id: imageId } });
+
+    return {
+      message: `Certificate image ${id} has been deleted`,
+      storageDeleted: existingImage.storageKey ? true : null,
+    };
   }
 
   async cleanupStorageByCertificate(idCertificate: string) {
@@ -204,33 +238,6 @@ export class CertificateImagesService {
     }
 
     return { deletedFiles: images.filter((image) => image.storageKey).length };
-  }
-
-  private async deleteImage(
-    image: { id: bigint; storageKey: string | null },
-    id: string,
-  ) {
-    await this.prisma.certificateImage.delete({ where: { id: image.id } });
-
-    if (image.storageKey) {
-      try {
-        await this.storageService.delete(image.storageKey);
-      } catch (error) {
-        this.logger.error(
-          `Failed to delete storage object: ${image.storageKey}`,
-          error instanceof Error ? error.stack : String(error),
-        );
-        return {
-          message: `Certificate image ${id} metadata has been deleted, but storage cleanup failed`,
-          storageDeleted: false,
-        };
-      }
-    }
-
-    return {
-      message: `Certificate image ${id} has been deleted`,
-      storageDeleted: image.storageKey ? true : null,
-    };
   }
 
   private async ensureCertificateExists(id: bigint) {

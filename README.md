@@ -904,7 +904,7 @@ Alurnya dimulai ketika pengguna memilih gambar di frontend atau Postman dan meng
 | Batas ukuran | 5 MiB |
 | MIME yang diterima controller | `image/jpeg`, `image/png`, `image/webp` |
 
-Controller memverifikasi MIME yang dilaporkan request, bukan konten file melalui pemeriksaan signature/magic bytes. Endpoint tidak mempunyai validasi ukuran tambahan selain batas Multer.
+The controller awaits the shared image validator. It rejects missing or empty files, detects the image signature from the file buffer, allows JPEG, PNG, and WebP, checks that the request MIME type matches the detected type, and checks that the filename extension matches the detected type. Multer enforces the 5 MiB limit before the controller receives the file.
 
 Response sukses sesuai implementasi:
 
@@ -915,7 +915,51 @@ Response sukses sesuai implementasi:
 }
 ```
 
-Nilai di atas contoh bentuk response, bukan credential atau URL project aktual. Dua masalah yang pernah ditemukan saat mencoba fitur ini: nama field form-data salah (misalnya `test`, seharusnya `file`) membuat file tidak diterima; dan upload menggunakan Publishable Key gagal karena kebijakan RLS. Upload berhasil setelah backend memakai Supabase Secret Key. Publishable Key memang untuk konteks client dan tidak memberi backend hak istimewa; Secret Key adalah credential server yang memiliki kewenangan tinggi/bypass kebijakan RLS. Simpan Secret Key hanya di konfigurasi backend seperti `SUPABASE_SECRET_KEY`; jangan masukkan ke frontend, README, log, atau Git. Key tidak ditampilkan di dokumentasi ini.
+The values above illustrate the response shape and are not actual project credentials or URLs. The `storage/upload` endpoint stores the object and returns its key and public URL; it does not create a PostgreSQL image metadata record. Project and certificate image uploads use their resource services to create metadata after the storage upload. Keep server credentials in backend configuration and out of frontend code, logs, and Git.
+
+### Storage reliability for project and certificate images
+
+NestJS image services own resource-specific logic and coordinate the two persistence systems. `StorageService` forwards storage operations through the `StorageProvider` contract, and `SupabaseStorageProvider` performs the Supabase SDK calls. PostgreSQL stores image metadata, including the nullable `storageKey`; Supabase Storage stores the image bytes.
+
+```mermaid
+flowchart LR
+  Client --> Controllers[Project and certificate controllers]
+  Controllers --> ImageServices[ProjectImagesService / CertificateImagesService]
+  ImageServices -->|metadata and storageKey| PostgreSQL[(PostgreSQL)]
+  ImageServices --> StorageService
+  StorageService --> SupabaseProvider[SupabaseStorageProvider]
+  SupabaseProvider -->|image objects| Supabase[(Supabase Storage)]
+```
+
+#### Resource image upload
+
+Project and certificate image uploads follow this order:
+
+1. Multer enforces a maximum file size of 5 MiB. The shared validator rejects missing or empty files, checks the file signature, permits JPEG, PNG, and WebP, requires the request MIME type to match the detected type, and requires a matching `.jpg`, `.jpeg`, `.png`, or `.webp` extension.
+2. The resource service creates an object key with a UUID filename and the validated extension.
+3. `StorageService` forwards the file buffer to `SupabaseStorageProvider`, which uploads it to Supabase Storage.
+4. The resource service saves the returned public URL, storage key, and image metadata in PostgreSQL.
+5. If the PostgreSQL insert fails, the service attempts to delete the uploaded object, logs a cleanup failure, and rethrows the database error.
+
+The generic `POST /api/storage/upload` endpoint uses the same file validation and UUID naming, but returns the storage key and public URL without creating a PostgreSQL metadata record.
+
+#### Image and parent deletion
+
+Individual project images are deleted from storage before their metadata, both through `ProjectImagesService.delete()` and the project-specific `deleteByProject()` path. Certificate images follow the same order in `delete()` and `deleteByCertificate()`. Each nested route first checks that the image belongs to the project or certificate in the URL.
+
+Deleting a project calls `cleanupStorageByProject()` before deleting the project row. Deleting a certificate calls `cleanupStorageByCertificate()` before deleting the certificate row. Each cleanup method deletes associated storage objects sequentially; after it succeeds, Prisma deletes the parent row and the database cascade removes the related image metadata.
+
+Deletion is not transactional across PostgreSQL and Supabase Storage. The current failure behavior and limitations are:
+
+| Outcome | Behavior |
+| ------- | -------- |
+| Successful individual deletion | Storage object is deleted first, then PostgreSQL metadata. |
+| Storage deletion failure | The error is propagated and the corresponding metadata deletion is not attempted. |
+| Database deletion failure after storage succeeds | The database error propagates; metadata may remain while its storage object is already gone. |
+| Partial failure during parent cleanup | Cleanup stops at the failing object. Earlier objects may already be gone, later objects remain, and the parent/database deletion is not attempted. |
+| Upload cleanup failure after a database insert error | The original insert error is rethrown and the cleanup failure is logged; an orphaned storage object may remain. |
+
+Automatic retry queues and background cleanup jobs are not implemented. The database and Supabase Storage therefore do not have guaranteed full transactional consistency; recovery from partial failures requires operational/manual cleanup.
 
 ## Hal yang perlu diperiksa manual
 
@@ -996,20 +1040,19 @@ Controller memasang `JwtAuthGuard` pada route POST dan DELETE. Route GET tidak m
 
 #### POST upload gambar
 
-Request memakai `multipart/form-data`. `FileInterceptor('file')` hanya membaca file dari field bernama `file`, jadi nama key form-data harus tepat `file`. Multer membatasi ukuran menjadi `5 * 1024 * 1024` byte (5 MiB). Controller menerima MIME `image/jpeg`, `image/png`, dan `image/webp`, lalu meneruskan ID proyek, `file.buffer`, nama file asli, dan MIME ke `ProjectImagesService.upload()`. Pemeriksaan format ini melihat MIME yang dilaporkan request; kode belum memeriksa signature isi file.
+The request uses `multipart/form-data` with the field name `file`. Multer enforces the 5 MiB limit, and the controller awaits the shared validator for signature, MIME, and extension checks before calling `ProjectImagesService.upload()`. See [Resource image upload](#resource-image-upload) for the full validation and persistence order.
 
 Service memastikan proyek ada, membentuk key berbasis nama proyek dan UUID, lalu memanggil `StorageService.upload()`. Provider mengunggah buffer ke Supabase dan menghasilkan `key` serta `publicUrl`. Service menyimpan URL sebagai `imageUrl`, key sebagai `storageKey`, dan metadata file di PostgreSQL. Jika pembuatan record Prisma gagal setelah file berhasil diunggah, service mencoba menghapus object tersebut; kegagalan cleanup dicatat ke log, lalu error database tetap dilempar.
 
 #### DELETE gambar proyek
 
-Route menerima `id` proyek dan `imageId` gambar. Service memvalidasi keduanya, memastikan proyek ada, lalu menggunakan `findFirst()` dengan syarat `id` dan `idProject` cocok sekaligus. Jika gambar tidak dimiliki proyek pada URL, service mengembalikan 404 tanpa menghapusnya. Pemeriksaan kepemilikan ini mencegah URL dengan ID gambar proyek lain menghapus gambar tersebut.
+The route receives the project `id` and image `imageId`. The service validates both IDs, confirms the project exists, and uses `findFirst()` requiring both the image ID and matching `idProject`. If the image does not belong to the project in the URL, the service returns 404 without deleting it.
 
-Setelah record gambar dihapus dari database, service memakai `storageKey` untuk menghapus object dari Supabase. Karena urutannya database dahulu, kegagalan penghapusan object tidak mengembalikan record gambar yang sudah terhapus. Response menyatakan hasil cleanup melalui `storageDeleted`:
+The service deletes the object from Supabase first, then deletes its database record. If storage deletion fails, it logs and propagates the error without deleting metadata. If storage succeeds but the database deletion fails, the metadata can remain while the object is gone. See [Image and parent deletion](#image-and-parent-deletion) for the known cross-system failure limitations. On success, the nested endpoint returns `storageDeleted`:
 
 | Nilai | Arti |
 | ----- | ---- |
 | `true` | Key tersedia dan object berhasil dihapus dari storage. |
-| `false` | Record database telah dihapus, tetapi penghapusan object gagal; error dicatat di log. |
 | `null` | Record tidak memiliki `storageKey`, sehingga tidak ada object yang dicoba untuk dihapus. |
 
 ### Contoh pemakaian melalui Postman
@@ -1080,7 +1123,7 @@ DELETE dengan cleanup storage berhasil:
 }
 ```
 
-Jika penghapusan storage gagal, `storageDeleted` bernilai `false`; jika record tidak memiliki `storageKey`, nilainya `null`. Pesan untuk dua keadaan tersebut juga berbeda sesuai hasil dari service.
+When a record has no `storageKey`, no storage operation is attempted and `storageDeleted` is `null`. A storage deletion failure propagates as an error and does not return a success response.
 
 ### Alur dashboard admin yang direncanakan
 
@@ -1097,11 +1140,11 @@ Route bertingkat selalu membawa konteks proyek saat mengambil atau menghapus gam
 
 ### Status implementasi dan pengembangan
 
-**Sudah diimplementasikan:** pengambilan gambar berdasarkan ID proyek, upload dan delete melalui route bertingkat, validasi kepemilikan sebelum delete, integrasi Supabase Storage, penyimpanan `storageKey` dan `imageUrl`, serta key yang dikelompokkan berdasarkan nama proyek. Source juga mencoba cleanup object jika insert metadata gagal.
+**Implemented:** retrieval by project ID, nested upload and deletion routes, ownership checks before nested deletion, Supabase Storage integration, `storageKey` and `imageUrl` metadata, and storage keys grouped by project name. The service also attempts storage cleanup if metadata insertion fails. Project deletion cleans up associated storage objects before deleting the project row.
 
 **Cakupan tes:** tidak ditemukan file tes khusus untuk `ProjectImagesService` atau endpoint Project Images di repository yang diperiksa; daftar fitur di atas menjelaskan dukungan source code dan tidak menyatakan bahwa semuanya telah diverifikasi oleh automated test.
 
-**Rencana perbaikan:** menghapus object storage saat proyek dihapus (penghapusan proyek saat ini menghapus relasi database melalui cascade, tetapi `ProjectsService.delete()` tidak menghapus object Supabase), memeriksa signature file sebenarnya, memperkuat konsistensi database/storage dan retry cleanup, serta menambah automated test.
+**Known limitations:** storage and PostgreSQL operations are not transactional; bulk cleanup can partially delete objects before an error, and a database failure after successful storage cleanup can leave metadata pointing to a missing object. Automatic retry jobs are not implemented. See [Storage reliability for project and certificate images](#storage-reliability-for-project-and-certificate-images).
 
 Dependency yang digunakan fitur ini sudah tercatat dan dijelaskan pada bagian [Multer dan HTTP file upload](#multer-dan-http-file-upload): `@nestjs/platform-express` menyediakan interceptor/Multer, `@types/multer` menyediakan deklarasi tipe, dan `@supabase/supabase-js` adalah SDK storage. `class-validator` dan `class-transformer` dipakai pada validasi DTO API, bukan pada validasi file upload bertingkat ini. Tidak perlu menambah instruksi instalasi baru untuk package tersebut.
 
@@ -1109,7 +1152,7 @@ Dependency yang digunakan fitur ini sudah tercatat dan dijelaskan pada bagian [M
 
 `CertificateImagesService` memakai `StorageService` yang sama dengan Project Images. Field nullable `CertificateImage.storageKey` dipetakan ke `storage_key`; migration `20261217161413_add_project_and_certificate_storage_key` sudah menambahkan kolom ini. Data lama tetap valid karena nilainya boleh `NULL`. Tidak ada migration baru yang diperlukan.
 
-Upload menyimpan file di key `certificates/<nama-sertifikat>/<UUID><ekstensi>` (nama sertifikat mengubah spasi menjadi tanda hubung; ID sertifikat menjadi fallback jika namanya kosong). Record menyimpan URL publik, storage key, nama file asli, dan ID sertifikat. Jika insert database gagal, service mencoba menghapus file yang baru diunggah. ID BigInt dan nilai Decimal diserialisasi sebagai string.
+Upload stores the file under `certificates/<certificate-name>/<UUID><extension>` (whitespace in the certificate name becomes hyphens; the certificate ID is used if the name is empty). The record stores the public URL, storage key, original filename, and certificate ID. The shared validator checks the signature, MIME type, and extension, and Multer enforces the 5 MiB limit. If metadata insertion fails, the service attempts to delete the uploaded object. BigInt IDs and Decimal values are serialized as strings.
 
 | Method | Endpoint | Auth | Fungsi |
 | ------ | -------- | ---- | ------ |
@@ -1117,7 +1160,7 @@ Upload menyimpan file di key `certificates/<nama-sertifikat>/<UUID><ekstensi>` (
 | POST | `/api/certificates/:id/images/upload` | JWT | Upload file melalui multipart/form-data, field `file`, maksimum 5 MiB, MIME JPEG/PNG/WebP. |
 | DELETE | `/api/certificates/:id/images/:imageId` | JWT | Hapus gambar setelah memeriksa kepemilikan sertifikat. |
 
-Delete bertingkat menghapus record terlebih dahulu, lalu mencoba menghapus object. Response `storageDeleted` bernilai `true`, `false` jika cleanup gagal, atau `null` jika record tidak mempunyai key. Penghapusan sertifikat mengambil semua key terkait dan membersihkan object sebelum database; kegagalan storage menghentikan penghapusan sertifikat sehingga record dan relasinya tetap ada. Setelah cleanup berhasil Prisma menghapus record gambar melalui relasi `onDelete: Cascade`.
+Individual certificate image deletion removes the storage object before its metadata, whether called through the nested endpoint or the direct image endpoint. A storage failure is logged and propagated, and the metadata delete is not attempted. Deleting a certificate first removes its associated storage objects, then deletes the certificate; Prisma cascade deletion removes related image metadata. A failure during cleanup stops the parent deletion, but earlier objects in the sequential cleanup may already be gone. Storage and database operations are not transactional; see [Storage reliability for project and certificate images](#storage-reliability-for-project-and-certificate-images) for all known failure cases.
 
 ### Postman
 
@@ -1126,4 +1169,4 @@ Delete bertingkat menghapus record terlebih dahulu, lalu mencoba menghapus objec
 - **DELETE** `http://localhost:3000/api/certificates/12/images/25` — Authorization: Bearer Token.
 - **DELETE certificate** `http://localhost:3000/api/certificates/12` — Authorization: Bearer Token; uji dengan data test dan pastikan object storage serta record terkait sudah bersih.
 
-Integrasi menggunakan ulang `StorageService`, `StorageModule`, provider Supabase, JWT guard, parser ID, dan pola key Project Images. Validasi format memakai MIME yang dikirim client seperti pola Project Images; signature isi file belum diperiksa. CRUD `/api/certificate-images` yang sudah ada tetap tersedia.
+The integration reuses `StorageService`, `StorageModule`, the Supabase provider, JWT guard, ID parser, and the Project Images key pattern. The direct `/api/certificate-images` CRUD routes remain available.

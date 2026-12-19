@@ -24,6 +24,7 @@ import {
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard.js';
 import { CertificateImagesService } from '../certificate-images/certificate-images.service.js';
 import { FileInterceptor } from '@nestjs/platform-express';
+import { validateImageFile } from '../common/validators/image-file.validator.js';
 
 @ApiTags('certificates')
 @Controller('certificates')
@@ -120,10 +121,12 @@ export class CertificatesController {
     @Param('id') id: string,
     @UploadedFile() file: Express.Multer.File,
   ) {
-    if (!file) throw new BadRequestException('File is required');
-    if (!['image/jpeg', 'image/png', 'image/webp'].includes(file.mimetype)) {
-      throw new BadRequestException('Unsupported image format');
-    }
+    // if (!file) throw new BadRequestException('File is required');
+    // if (!['image/jpeg', 'image/png', 'image/webp'].includes(file.mimetype)) {
+    //   throw new BadRequestException('Unsupported image format');
+    // }
+
+    await validateImageFile(file); // pengganti validator lama yang di command, disini deteksi file-type aslinya juga
 
     return this.certificateImagesService.upload(
       id,

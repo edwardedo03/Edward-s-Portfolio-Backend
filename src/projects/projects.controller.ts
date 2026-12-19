@@ -23,6 +23,7 @@ import {
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard.js';
 import { ProjectImagesService } from '../project-images/project-images.service.js';
 import { FileInterceptor } from '@nestjs/platform-express';
+import { validateImageFile } from '../common/validators/image-file.validator.js';
 
 @ApiTags('projects')
 @Controller('projects')
@@ -114,15 +115,17 @@ export class ProjectsController {
     @Param('id') id: string,
     @UploadedFile() file: Express.Multer.File,
   ) {
-    if (!file) {
-      throw new BadRequestException('File is required');
-    }
+    // if (!file) {
+    //   throw new BadRequestException('File is required');
+    // }
 
-    const allowedMimeTypes = ['image/jpeg', 'image/png', 'image/webp'];
+    // const allowedMimeTypes = ['image/jpeg', 'image/png', 'image/webp'];
 
-    if (!allowedMimeTypes.includes(file.mimetype)) {
-      throw new BadRequestException('Unsupported image format');
-    }
+    // if (!allowedMimeTypes.includes(file.mimetype)) {
+    //   throw new BadRequestException('Unsupported image format');
+    // }
+
+    await validateImageFile(file); // pengganti validator lama yang di command, disini deteksi file-type aslinya juga
 
     return this.projectImagesService.upload(
       // upload ke storage

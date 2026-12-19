@@ -17,49 +17,12 @@ import { ProjectImagesService } from './project-images.service.js';
 import { ApiOperation, ApiResponse, ApiTags } from '@nestjs/swagger';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard.js';
 import { FileInterceptor } from '@nestjs/platform-express';
+import { validateImageFile } from '../common/validators/image-file.validator.js';
 
 @ApiTags('project-images')
 @Controller('project-images')
 export class ProjectImagesController {
   constructor(private readonly projectImagesService: ProjectImagesService) {}
-
-  @Post(':idProject/upload')
-  @UseGuards(JwtAuthGuard)
-  @UseInterceptors(
-    FileInterceptor('file', {
-      limits: {
-        fileSize: 5 * 1024 * 1024,
-      },
-    }),
-  )
-  @ApiOperation({ summary: 'Upload an image for a project' })
-  @ApiResponse({
-    status: 201,
-    description: 'Project image successfully uploaded',
-  })
-  async upload(
-    @Param('idProject') idProject: string,
-    @UploadedFile() file: Express.Multer.File,
-  ) {
-    if (!file) {
-      throw new BadRequestException('File is required');
-    }
-
-    const allowedMimeTypes = ['image/jpeg', 'image/png', 'image/webp']; // jenis-jenis image yg dibolehin
-
-    if (!allowedMimeTypes.includes(file.mimetype)) {
-      // cek sesuai jenis image yg dibolehin ga
-      throw new BadRequestException('Unsupported image format');
-    }
-
-    return this.projectImagesService.upload(
-      // panggil fungsi upload nya
-      idProject,
-      file.buffer,
-      file.originalname,
-      file.mimetype,
-    );
-  }
 
   @Post()
   @UseGuards(JwtAuthGuard)

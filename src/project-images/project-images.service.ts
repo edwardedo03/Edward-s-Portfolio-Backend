@@ -174,24 +174,24 @@ export class ProjectImagesService {
       throw new NotFoundException(`Project image ${id} not found`);
     }
 
-    await this.prisma.projectImage.delete({ where: { id: imageId } }); // hapus project iamgesnya yg id nya sekian di postgreSQL
-
     if (existingImage.storageKey) {
       try {
         await this.storageService.delete(existingImage.storageKey); // hapus image di storagenya
-        return { message: `Project image ${id} has been deleted` };
       } catch (error) {
         this.logger.error(
           `Failed to delete storage file: ${existingImage.storageKey}`,
           error instanceof Error ? error.stack : undefined,
         );
 
-        return {
-          message: `Project image ${id} metadata has been deleted, but storage cleanup failed`,
-          storageDeleted: false,
-        };
+        throw error;
       }
     }
+
+    await this.prisma.projectImage.delete({ where: { id: imageId } }); // hapus project iamgesnya yg id nya sekian di postgreSQL
+
+    return {
+      message: `Project image ${id} deleted`,
+    };
   }
 
   async deleteByProject(idProject: string, imageId: string) {
@@ -214,13 +214,6 @@ export class ProjectImagesService {
       throw new NotFoundException('Project image not found in this project');
     }
 
-    await this.prisma.projectImage.delete({
-      // hapus path imagenya di postgreSQL
-      where: {
-        id: parsedImageId,
-      },
-    });
-
     if (existingImage.storageKey) {
       try {
         await this.storageService.delete(existingImage.storageKey); // hapus image di storagenya
@@ -230,12 +223,16 @@ export class ProjectImagesService {
           error instanceof Error ? error.stack : String(error),
         );
 
-        return {
-          message: 'Image record deleted, but storage cleanup failed',
-          storageDeleted: false,
-        };
+        throw error;
       }
     }
+
+    await this.prisma.projectImage.delete({
+      // hapus path imagenya di postgreSQL
+      where: {
+        id: parsedImageId,
+      },
+    });
 
     return {
       message: 'Project image successfully deleted',
@@ -248,7 +245,7 @@ export class ProjectImagesService {
 
     const images = await this.prisma.projectImage.findMany({
       where: {
-        id: projectId,
+        idProject: projectId,
       },
       select: {
         storageKey: true,
@@ -257,7 +254,8 @@ export class ProjectImagesService {
 
     for (const image of images) {
       if (image.storageKey) {
-        await this.storageService.delete(image.storageKey);
+        // ambil setiap storage key
+        await this.storageService.delete(image.storageKey); // panggil fungsi hapus storage key
       }
     }
 
