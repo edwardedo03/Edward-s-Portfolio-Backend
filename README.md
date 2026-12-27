@@ -1,6 +1,6 @@
 ﻿# Portfolio Backend — Catatan Belajar NestJS
 
-> Dokumentasi ini menjelaskan implementasi yang ditemukan di repository pada 16 Desember 2026. Contoh dan status fitur merujuk pada source code saat ini; bagian rencana pengembangan ditandai terpisah.
+> Dokumentasi ini menggabungkan panduan belajar NestJS dengan catatan deployment production. Detail kode merujuk pada repository; detail operasi VPS merangkum proses deployment yang dicatat pemilik project. Secret dan IP server tidak dicantumkan.
 
 ## Daftar Isi
 
@@ -24,6 +24,9 @@
 - [R. File Upload, Storage Provider, dan Dependency Injection](#r-file-upload-storage-provider-dan-dependency-injection)
 - [S. Integrasi Project Images dengan Supabase Storage](#s-integrasi-project-images-dengan-supabase-storage)
 - [T. Integrasi Certificate Images dengan Supabase Storage](#t-integrasi-certificate-images-dengan-supabase-storage)
+- [U. Production Deployment — Ubuntu VPS, Docker, Nginx, dan HTTPS](#u-production-deployment--ubuntu-vps-docker-nginx-dan-https)
+- [V. Maintenance dan Troubleshooting](#v-maintenance-dan-troubleshooting)
+- [W. Dependency Security](#w-dependency-security)
 
 ## A. Ringkasan Project
 
@@ -42,20 +45,18 @@ Teknologi yang ditemukan di `portfolio-backend/package.json`:
 
 ### Arsitektur komunikasi
 
-Secara target, Next.js dan aplikasi Flutter dapat menjadi client REST API. Namun implementasi repository sekarang menunjukkan Next.js mengambil data langsung dari Supabase; belum ditemukan pemanggilan API NestJS dari frontend. Folder `portfolio-mobile` juga belum berisi source file yang terlihat. Karena itu, panah putus-putus di diagram menunjukkan integrasi yang masih direncanakan, bukan fitur aktif.
+Frontend Next.js berjalan di Vercel. Route Handler/proxy Next.js meneruskan request data ke REST API NestJS di VPS; Flutter Admin juga menggunakan REST API tersebut melalui HTTPS. NestJS mengelola PostgreSQL melalui Prisma dan menyimpan file ke Supabase Storage.
 
 ```mermaid
 flowchart LR
-  subgraph Current[Alur yang terlihat saat ini]
-    Next[Next.js portfolio] -->|Supabase client| Supabase[(Supabase)]
-    Nest[NestJS REST API] --> Prisma[Prisma Client]
-    Prisma --> PG[(PostgreSQL)]
-  end
-  Next -. Integrasi API direncanakan .-> Nest
-  Flutter[Flutter Admin — belum ada source] -. Integrasi direncanakan .-> Nest
+  Next[Next.js di Vercel] -->|Route Handler / proxy, HTTPS| Nginx[Nginx + Let's Encrypt di VPS]
+  Flutter[Flutter Admin] -->|HTTPS REST API| Nginx
+  Nginx -->|localhost:3000| Nest[NestJS di Docker]
+  Nest -->|Prisma 7 + PostgreSQL adapter| PG[(PostgreSQL di Docker)]
+  Nest -->|Supabase SDK| Supabase[(Supabase Storage)]
 ```
 
-Backend berperan sebagai pusat pengelolaan data dan autentikasi untuk client yang menggunakannya. Resource portfolio dapat dibaca secara publik; operasi tulis CRUD memerlukan token admin.
+Vercel menangani delivery frontend dan Route Handler; VPS menyediakan kontrol atas runtime API serta database. PostgreSQL berada pada Docker network dan tidak dipublikasikan ke internet. Nginx menjadi reverse proxy TLS dan meneruskan request ke port localhost NestJS. Supabase Storage memisahkan object file dari record metadata relasional. Resource portfolio dapat dibaca publik; operasi tulis CRUD memerlukan token admin.
 
 ## B. Mengenal NestJS
 
@@ -272,10 +273,21 @@ ORM menjembatani model aplikasi dan tabel relasional. Prisma menghasilkan Prisma
 
 ### Schema, config, migration
 
-- `portfolio-backend/prisma/schema.prisma` mendefinisikan model, kolom, tipe, default, relasi, dan nama tabel.
-- `portfolio-backend/prisma7.config.ts` memberi lokasi schema/migration dan URL datasource dari `DATABASE_URL`. Nama file bukan default `prisma.config.ts`, jadi CLI perlu `--config prisma7.config.ts`.
+- `prisma/schema.prisma` mendefinisikan model, kolom, tipe, default, relasi, dan nama tabel.
+- `prisma7.config.ts` memberi lokasi schema/migration, command seed, dan URL datasource dari `DATABASE_URL`. Walaupun nama file bukan nama default `prisma.config.ts`, Prisma CLI project ini otomatis mendeteksinya, termasuk saat Docker build; command normal tidak perlu `--config`.
 - `prisma/migrations` menyimpan perubahan database berurutan dalam SQL. `migrate dev` untuk development; `migrate deploy` menerapkan migration yang sudah ada saat deploy.
-- Generator mengeluarkan client di `src/generated/prisma`, yang diabaikan Git dan dibuat dengan `prisma generate`.
+- Prisma ORM dan Prisma CLI dikunci pada 7.10.1 melalui lockfile; adapter PostgreSQL adalah `@prisma/adapter-pg`. Generator `prisma-client` mengeluarkan Prisma Client bertipe di `src/generated/prisma`, yang diabaikan Git dan dibuat dengan `npx prisma generate`.
+
+Command yang sering dipakai:
+
+| Command | Fungsi dan kapan dipakai |
+| --- | --- |
+| `npx prisma generate` | Menghasilkan ulang Prisma Client dari schema. Dipakai setelah schema/client berubah dan dalam Docker build; tidak mengubah database. |
+| `npx prisma migrate dev` | Development: membandingkan schema, membuat migration bila perlu, lalu menerapkannya ke database development. Tinjau SQL/migration yang dihasilkan dan commit migration. |
+| `npx prisma migrate deploy` | Development deployment dan production: menerapkan migration yang sudah tersimpan di `prisma/migrations`; tidak membuat migration baru. Image `migrate` menjalankan command ini. |
+| `npx prisma db seed` | Menjalankan command `migrations.seed` pada config, yaitu `tsx prisma/seed.ts`; bukan migration schema. Di production jalankan eksplisit melalui service `migrate`. |
+
+`migrate dev` ditujukan untuk siklus pengembangan. Production memakai `migrate deploy` agar hanya migration yang sudah ditinjau dan masuk repository diterapkan.
 
 ### PrismaService dan PrismaModule
 
@@ -442,22 +454,28 @@ Environment variable memisahkan konfigurasi per environment dari source code. `C
 
 Nama variable yang dipakai source/config (nilainya sengaja tidak ditampilkan):
 
-| Variable                                            | Kegunaan                                                     |
-| --------------------------------------------------- | ------------------------------------------------------------ |
-| `DATABASE_URL`                                      | Koneksi Prisma ke PostgreSQL.                                |
-| `POSTGRES_USER`, `POSTGRES_PASSWORD`, `POSTGRES_DB` | Membuat database dalam container Docker Compose.             |
-| `POSTGRES_PORT`                                     | Port host; Compose memakai `5433` jika tidak ditentukan.     |
-| `JWT_SECRET`                                        | Menandatangani dan memverifikasi access token.               |
-| `JWT_EXPIRES_IN`                                    | Masa berlaku token yang ditandatangani.                      |
-| `EMAIL_ADMIN`, `PASSWORD_ADMIN`                     | Input credential seed admin; password disimpan sebagai hash. |
-| `PORT`                                              | Port HTTP NestJS; default `3000`.                            |
-| `SUPABASE_URL`                                      | URL project Supabase yang dipakai provider storage backend.  |
-| `SUPABASE_SECRET_KEY`                               | Credential server untuk operasi Supabase Storage; rahasiakan. |
-| `SUPABASE_STORAGE_BUCKET`                           | Nama bucket tujuan upload: `portfolio-web-images`.           |
+| Nama | Fungsi | Lingkungan | Rahasia? |
+| --- | --- | --- | --- |
+| `POSTGRES_USER` | User database yang dibuat image PostgreSQL. | Dev dan production | Ya, sebagai bagian credential |
+| `POSTGRES_PASSWORD` | Password user PostgreSQL. | Dev dan production | Ya |
+| `POSTGRES_DB` | Nama database pada container. | Dev dan production | Tidak |
+| `POSTGRES_PORT` | Port host untuk database development; Compose lokal default `5433`. | Development | Tidak |
+| `DATABASE_URL` | URL koneksi Prisma; production memakai nama service database dan port internal `5432`. | Dev dan production | Ya, memuat credential |
+| `NODE_ENV` | Memilih perilaku runtime; `production` menonaktifkan Swagger pada `main.ts`. | Dev dan production | Tidak |
+| `PORT` | Port HTTP NestJS; default `3000`. | Dev dan production | Tidak |
+| `CORS_ORIGINS` | Daftar origin frontend yang dipisahkan koma. | Dev dan production | Tidak |
+| `JWT_SECRET` | Signing/verifying JWT. | Dev dan production | Ya |
+| `JWT_EXPIRES_IN` | Masa berlaku JWT. | Dev dan production | Tidak (tetap konfigurasi sensitif operasional) |
+| `EMAIL_ADMIN` | Email untuk seed Admin. | Dev dan production seed | Ya sebagai identitas akun |
+| `PASSWORD_ADMIN` | Password plaintext input seed; hanya disimpan sebagai hash Argon2. | Dev dan production seed | Ya |
+| `STORAGE_PROVIDER` | Token DI pada source, bukan environment variable yang dibaca; binding aktif menunjuk ke Supabase provider. | Source/config | Tidak berlaku |
+| `SUPABASE_URL` | Endpoint project Supabase yang dipakai provider. | Dev dan production | Tidak biasanya |
+| `SUPABASE_SECRET_KEY` | Credential server untuk operasi Supabase Storage. | Dev dan production | Ya |
+| `SUPABASE_STORAGE_BUCKET` | Nama bucket tujuan object file. | Dev dan production | Tidak |
 
-File `.env` ada secara lokal di backend dan diabaikan oleh Git. Tidak ditemukan `.env.example`. Buat file environment sendiri; jangan salin secret ke README, source, commit, log, atau screenshot. Frontend memiliki variable Supabase berbeda: `NEXT_PUBLIC_SUPABASE_URL` dan `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY`. Prefix `NEXT_PUBLIC_` berarti nilainya dapat dibaca browser, jadi jangan isi dengan secret server.
+Di development, Compose repository menjalankan PostgreSQL dan memetakan host port (default `5433`), sehingga `DATABASE_URL` dari laptop memakai `localhost:<POSTGRES_PORT>`. Production Compose tidak mempublikasikan PostgreSQL ke host; backend memakai hostname service `database:5432` di Docker network. `localhost` di dalam container menunjuk ke container itu sendiri, bukan host VPS atau container database.
 
-Development dapat memakai PostgreSQL lokal via Docker Compose. Production sebaiknya memakai secret manager/environment platform deploy, secret kuat, database network terbatas, backup, dan TLS. `.env` tidak boleh di-commit karena dapat berisi password dan signing key.
+`.env` tidak boleh di-commit ke Git dan dikecualikan dari Docker build context oleh `.dockerignore`. `.env.example` (bila disediakan) hanya berisi placeholder. Prefix `NEXT_PUBLIC_` pada Next.js berarti nilainya masuk ke bundle browser dan harus dianggap publik; URL API boleh publik, tetapi jangan gunakan prefix itu untuk `JWT_SECRET`, `DATABASE_URL`, password database/Admin, atau `SUPABASE_SECRET_KEY`.
 
 ## L. Database Seeding
 
@@ -467,12 +485,12 @@ Seeding mengisi data awal yang diperlukan aplikasi; di repository ini seed membu
 2. Membuat adapter `PrismaPg` dan PrismaClient dari `DATABASE_URL`.
 3. Membaca `EMAIL_ADMIN` serta `PASSWORD_ADMIN`.
 4. Membuat hash Argon2 melalui `argon2.hash(password)`.
-5. Memakai `upsert` berdasarkan email: membuat admin baru, atau memperbarui hash password admin yang ada.
+5. Memakai `upsert` berdasarkan email: membuat Admin jika belum ada, atau tidak mengubah record jika sudah ada (`update: {}`). Password hash dibuat pada cabang create menggunakan `argon2.hash()`.
 6. Menutup koneksi Prisma pada blok `finally`.
 
 Password disimpan sebagai hash supaya kebocoran tabel tidak langsung mengungkap password asli. Seed tidak mengembalikan password/hash ke API response.
 
-**Catatan implementasi saat ini:** seed file tersedia, tetapi `prisma7.config.ts` belum memiliki `migrations.seed`, `package.json` belum memiliki script seed, dan `tsx` belum tercantum sebagai dependency. Jadi belum ada command seed repository yang tersambung. Prisma 7 hanya menjalankan seeding melalui command yang dikonfigurasi pada `migrations.seed`; file `prisma/seed.ts` tidak otomatis ditemukan. Lihat [dokumentasi seeding Prisma 7](https://www.prisma.io/docs/orm/v7/prisma-migrate/workflows/seeding) dan [referensi Prisma config](https://www.prisma.io/docs/orm/v7/reference/prisma-config-reference). Jangan jalankan seed sebelum koneksi dan runtime TypeScript disiapkan.
+`prisma7.config.ts` mengatur `migrations.seed: 'tsx prisma/seed.ts'`; `tsx` ada di devDependencies dan tersedia pada migration image yang dibangun dari seluruh dependency. Command-nya `npx prisma db seed`. `dotenv/config` memuat `DATABASE_URL`; seed membaca `EMAIL_ADMIN` dan `PASSWORD_ADMIN`, membuat hash Argon2 saat membuat akun, lalu selalu memanggil `$disconnect()` pada `finally`. Seed berhasil dijalankan di production. Seed tidak mereset password Admin yang sudah ada; untuk perubahan password gunakan alur operasional terpisah yang aman.
 
 ## M. Error Handling dan HTTP Exceptions
 
@@ -604,7 +622,7 @@ npm install
 
 ### 2. Siapkan environment
 
-Buat `.env` lokal. File contoh tidak ditemukan di repository. Berikut nama variable dan placeholder aman; ganti placeholder pada mesin lokal dan jangan commit secret:
+Buat `.env` lokal berisi variable yang diperlukan. Jangan menaruh nilai rahasia di Git:
 
 ```dotenv
 POSTGRES_USER=<user-lokal>
@@ -634,20 +652,17 @@ docker compose up -d database
 
 Port container PostgreSQL `5432` dipetakan ke host `POSTGRES_PORT`, default `5433`.
 
-### 4. Generate Prisma Client dan jalankan migration
+### 4. Generate Prisma Client, migration, dan seed
 
 Karena config bernama `prisma7.config.ts`, berikan opsi config eksplisit:
 
 ```bash
-npx prisma generate --config prisma7.config.ts
-npx prisma migrate dev --config prisma7.config.ts
+npx prisma generate
+npx prisma migrate dev
+npx prisma db seed
 ```
 
-`generate` membangun Prisma Client dari schema. `migrate dev` menerapkan migration development dan dapat membuat migration baru jika ada schema drift/perubahan; tinjau hasilnya sebelum commit. Untuk deploy gunakan `migrate deploy` agar migration yang sudah ada diterapkan.
-
-### 5. Admin seed
-
-Seed belum terdaftar di `prisma7.config.ts` atau script npm, jadi belum ada command seed project yang siap pakai. Runtime TypeScript/command perlu disiapkan dahulu. Lihat [Database Seeding](#l-database-seeding). Setelah terkonfigurasi menurut Prisma 7, command umumnya `npx prisma db seed --config prisma7.config.ts`.
+`generate` membangun client tanpa mengubah database. `migrate dev` mengelola migration development. `db seed` membuat Admin jika email belum ada dan tidak mengganti password akun yang ada. Prisma CLI project mendeteksi `prisma7.config.ts` otomatis.
 
 ### 6. Jalankan NestJS
 
@@ -659,7 +674,7 @@ Server memakai `PORT` atau `3000`. Root: `http://localhost:3000/api`; health: `/
 
 Script lain di `package.json`: `npm run build`, `npm run start`, `npm run start:prod`, `npm test`, `npm run test:e2e`, dan `npm run lint`. Unit test yang ditemukan hanya untuk AppController; e2e test hanya memeriksa root endpoint.
 
-## Q. Arsitektur Saat Ini dan Rencana
+## Q. Arsitektur Saat Ini dan Batas Integrasi
 
 ### Sudah ditemukan di source
 
@@ -671,20 +686,17 @@ Script lain di `package.json`: `npm run build`, `npm run start`, `npm run start:
 - Upload gambar ke Supabase Storage melalui `StorageModule` dan endpoint protected `/api/storage/upload`.
 - Swagger UI pada `/api/docs`.
 - Docker Compose menyediakan PostgreSQL development.
+- Dockerfile multi-stage menyediakan target runtime NestJS dan image migration.
+- Deployment production berjalan pada VPS dengan PostgreSQL Docker, Nginx, dan HTTPS; detailnya di [Production Deployment](#u-production-deployment--ubuntu-vps-docker-nginx-dan-https).
+- Next.js Vercel memakai backend melalui Route Handler/proxy; URL production adalah konfigurasi frontend, bukan source backend.
+- Supabase Storage menjadi object storage untuk upload gambar.
 
-### Belum ditemukan sebagai implementasi selesai
+### Batas yang masih perlu diketahui
 
-- Integrasi Next.js ke NestJS: frontend saat ini memakai Supabase client untuk membaca personal data, proyek, dan sertifikat.
-- Source aplikasi Flutter Admin: folder `portfolio-mobile` belum berisi source file yang terlihat.
-- Cloudflare R2 belum diimplementasikan.
+- Integrasi Flutter Admin production serta CRUD dan upload gambar end-to-end masih pending.
+- Cloudflare R2 belum diimplementasikan; provider aktif adalah Supabase Storage.
 - Refresh token, logout/revocation, role/permission authorization, atau CRUD admin API.
-- Seed command Prisma 7 yang terkonfigurasi.
-- Container untuk NestJS, deployment VPS, reverse proxy, dan HTTPS.
-- Test DTO, CRUD service, autentikasi, atau route protected. Test tersedia hanya untuk AppController dan root e2e.
-
-### Rencana pengembangan
-
-Cloudflare R2, integrasi Next.js, integrasi Flutter Admin, testing lebih lengkap, deployment Ubuntu VPS dengan Docker, reverse proxy, dan HTTPS adalah rencana, bukan fitur yang telah selesai. Upload gambar ke Supabase Storage sudah diimplementasikan.
+- Tidak seluruh fitur telah diverifikasi melalui automated test; status deployment yang berhasil dicatat terpisah dari cakupan test.
 
 ## R. File Upload, Storage Provider, dan Dependency Injection
 
@@ -965,9 +977,8 @@ Automatic retry queues and background cleanup jobs are not implemented. The data
 
 1. Default `shortName` di Prisma saat ini adalah `"32"`; pastikan nilai tersebut disengaja.
 2. `JWT_EXPIRES_IN` menentukan expiry token, sedangkan response login selalu melaporkan `15m`.
-3. Konfigurasikan seed command/runtime sebelum mencoba membuat admin melalui seed.
-4. Swagger belum mendaftarkan bearer scheme, sehingga route protected belum dapat diotorisasi melalui Swagger UI.
-5. Pastikan frontend memang akan tetap membaca Supabase langsung atau akan beralih ke NestJS API.
+3. Swagger belum mendaftarkan bearer scheme, sehingga route protected belum dapat diotorisasi melalui Swagger UI.
+4. Backup database otomatis belum dikonfigurasi; jadikan pekerjaan maintenance berikutnya.
 
 ## S. Integrasi Project Images dengan Supabase Storage
 
@@ -1170,3 +1181,462 @@ Individual certificate image deletion removes the storage object before its meta
 - **DELETE certificate** `http://localhost:3000/api/certificates/12` — Authorization: Bearer Token; uji dengan data test dan pastikan object storage serta record terkait sudah bersih.
 
 The integration reuses `StorageService`, `StorageModule`, the Supabase provider, JWT guard, ID parser, and the Project Images key pattern. The direct `/api/certificate-images` CRUD routes remain available.
+
+## U. Production Deployment — Ubuntu VPS, Docker, Nginx, dan HTTPS
+
+Bagian ini adalah catatan prosedur deployment production. Nilai rahasia dan IP aktual sengaja diganti placeholder. File Compose production berada di `/opt/portfolio/compose.yaml` pada VPS dan bukan file Compose production yang disimpan di root repository.
+
+### 1. VPS dan initial setup
+
+Deployment memakai SumoPod, Ubuntu Server 24.04 LTS, region Jakarta, 2 vCPU, RAM 4 GB, dan storage 60 GB. User SSH adalah `ubuntu`. VPS adalah mesin Linux yang hidup terus untuk menjalankan API dan database. Frontend tetap di Vercel agar delivery frontend dan runtime backend bisa dikelola terpisah. PostgreSQL berada pada host yang sama dengan API namun hanya dapat diakses melalui Docker network.
+
+### 2. SSH dan hardening
+
+Login awal dilakukan sebagai `ubuntu`, kemudian paket diperbarui:
+
+```bash
+sudo apt update
+sudo apt upgrade -y
+```
+
+`apt update` mengambil indeks paket terbaru; `apt upgrade -y` memasang pembaruan yang tersedia dan `-y` menjawab konfirmasi otomatis. Ini dapat memperbarui paket server, jadi lakukan saat akses SSH tersedia.
+
+Dari Windows PowerShell, buat key Ed25519:
+
+```powershell
+ssh-keygen -t ed25519 -C "portfolio-vps"
+```
+
+`-t ed25519` memilih algoritma key; `-C` menambahkan label komentar. Simpan private key di laptop dan jangan kirim; public key (`.pub`) ditambahkan sebagai satu baris di `/home/ubuntu/.ssh/authorized_keys`. Public key boleh disalin ke server, private key harus dijaga. Atur owner dan permission:
+
+```bash
+sudo chown -R ubuntu:ubuntu /home/ubuntu/.ssh
+chmod 700 /home/ubuntu/.ssh
+chmod 600 /home/ubuntu/.ssh/authorized_keys
+```
+
+`chown` menetapkan pemilik; `chmod 700` memberi akses penuh hanya kepada owner pada direktori; `chmod 600` memberi baca/tulis hanya kepada owner untuk file key. `sudo` menjalankan perintah dengan hak administrator.
+
+Konfigurasi hardening diletakkan di `/etc/ssh/sshd_config.d/00-hardening.conf`:
+
+```text
+PubkeyAuthentication yes
+PasswordAuthentication yes
+KbdInteractiveAuthentication no
+PermitRootLogin no
+PermitEmptyPasswords no
+MaxAuthTries 4
+LoginGraceTime 30
+```
+
+Password login SSH tetap diizinkan agar laptop lain yang belum memiliki key masih bisa masuk; root login langsung melalui SSH dimatikan. Sebelum reload, validasi konfigurasi:
+
+```bash
+sudo sshd -t
+sudo sshd -T | grep -E '^(pubkeyauthentication|passwordauthentication|kbdinteractiveauthentication|permitrootlogin|permitemptypasswords|maxauthtries|logingracetime) '
+sudo systemctl reload ssh
+```
+
+`sshd -t` memeriksa sintaks dan biasanya tidak mencetak apa pun saat valid. `sshd -T` mencetak konfigurasi efektif; `grep -E` menyaring nilai terkait. `systemctl reload ssh` meminta daemon membaca ulang konfigurasi tanpa menghentikan sesi yang ada. Pertahankan sesi SSH saat ini sampai login baru terverifikasi.
+
+### 3. UFW firewall
+
+```bash
+sudo ufw default deny incoming
+sudo ufw default allow outgoing
+sudo ufw allow 22/tcp
+sudo ufw allow 80/tcp
+sudo ufw allow 443/tcp
+sudo ufw enable
+sudo ufw status numbered
+sudo ufw status verbose
+```
+
+`incoming` adalah koneksi menuju VPS; `outgoing` adalah koneksi yang dimulai VPS. Default incoming `deny` menutup koneksi yang tidak diizinkan; default outgoing `allow` mengizinkan server menghubungi layanan luar. Rule `allow` membuka TCP port 22 (SSH), 80 (HTTP untuk Nginx/ACME), dan 443 (HTTPS). TCP adalah protokol transport untuk koneksi HTTP(S)/SSH. `enable` mengaktifkan firewall; pastikan rule 22 ditambahkan lebih dahulu agar sesi SSH tidak terkunci. `status numbered` menunjukkan nomor rule untuk pengelolaan, sedangkan `verbose` menampilkan default policy dan logging.
+
+Port 3000 dan 5432 tidak dibuka ke internet. NestJS hanya dipetakan ke `127.0.0.1` pada host agar Nginx lokal dapat menghubunginya; PostgreSQL tidak memiliki public port mapping dan hanya menerima koneksi dari container backend/migration lewat Docker network.
+
+### 4. Automatic security updates
+
+`unattended-upgrades` dipakai untuk pemasangan pembaruan keamanan otomatis. Pengaturan periodik berada di `/etc/apt/apt.conf.d/20auto-upgrades`; pembaruan keamanan harian aktif. Periksa nilai `Automatic-Reboot` di konfigurasi unattended-upgrades: reboot otomatis tidak diaktifkan. Pembaruan paket tetap dapat memerlukan reboot manual pada maintenance window.
+
+### 5. Fail2ban
+
+Fail2ban dipasang untuk memantau kegagalan autentikasi SSH dan memblokir sumber yang melewati ambang jail `sshd`. Konfigurasi menggunakan systemd backend untuk membaca log systemd dan nftables ban action untuk memasang blokir firewall.
+
+```bash
+sudo systemctl enable --now fail2ban
+sudo systemctl status fail2ban
+sudo fail2ban-client status
+sudo fail2ban-client status sshd
+```
+
+`enable --now` mengaktifkan service saat boot sekaligus menjalankannya sekarang. `status` pertama memeriksa service; client status umum menunjukkan jail aktif, sedangkan `status sshd` memperlihatkan penghitung dan IP yang diblokir. Output yang diharapkan adalah jail SSH aktif; ini tidak menggantikan update sistem atau SSH key.
+
+### 6. Instalasi Docker Engine dari repository resmi
+
+Docker dipasang melalui repository Docker APT untuk Ubuntu 24.04. Alur instalasinya: pasang `ca-certificates` dan `curl`, siapkan `/etc/apt/keyrings`, simpan Docker GPG key di sana, tambahkan repository Docker untuk codename Ubuntu, jalankan `apt update`, lalu pasang `docker-ce`, `docker-ce-cli`, `containerd.io`, `docker-buildx-plugin`, dan `docker-compose-plugin`. GPG key memverifikasi asal paket repository.
+
+- Docker Client (`docker`) mengirim perintah ke Engine/Daemon.
+- Docker Engine/Daemon mengelola image, network, volume, dan container di VPS.
+- `containerd` mengelola lifecycle container di bawah daemon.
+- Buildx menyediakan build berbasis BuildKit dan target multi-stage.
+- Docker Compose mengelola beberapa service dari satu file deklaratif.
+
+Verifikasi instalasi:
+
+```bash
+docker --version
+docker compose version
+sudo docker run hello-world
+```
+
+Perintah versi mencetak versi client dan Compose. `docker run` meminta daemon menarik image `hello-world` jika belum tersedia, menjalankan container singkat, lalu mencetak pesan sukses. Ini memeriksa download image, komunikasi client-daemon, dan eksekusi container. Perintah memakai `sudo` karena user biasa belum tentu memiliki akses daemon. Menambahkan user ke group `docker` memberi hak setara root pada host; karena itu deployment memakai `sudo docker`.
+
+### 7. Docker logging
+
+`/etc/docker/daemon.json` mengatur log driver dan rotasi:
+
+```json
+{
+  "log-driver": "local",
+  "log-opts": { "max-size": "10m", "max-file": "3" }
+}
+```
+
+Driver `local` menyimpan log dalam format yang efisien; rotasi membatasi satu file sekitar 10 MB dan menyimpan paling banyak tiga file per container. Setelah perubahan daemon config, restart Docker pada waktu maintenance karena container dapat terpengaruh. Verifikasi driver default daemon:
+
+```bash
+sudo docker info --format '{{.LoggingDriver}}'
+```
+
+Output yang diharapkan `local`.
+
+### 8. Direktori deployment
+
+```bash
+sudo mkdir -p /opt/portfolio
+sudo chown ubuntu:ubuntu /opt/portfolio
+sudo chmod 750 /opt/portfolio
+```
+
+`mkdir -p` membuat direktori beserta parent jika belum ada dan tidak gagal bila sudah ada. `chown` memberikan kepemilikan ke user deployment; `chmod 750` mengizinkan owner baca/tulis/masuk, group baca/masuk, dan menolak akses user lain. Compose, `.env`, dan file operasional disimpan di `/opt/portfolio`.
+
+### 9. Build image dari laptop
+
+Kiri menjadi Docker Engine lokal di Windows. Laptop membangun dua image; GHCR menyimpan image; VPS hanya melakukan pull dan menjalankan image, tidak membangun ulang source code.
+
+```bash
+docker build --progress=plain --target runtime -t portfolio-backend:latest .
+docker build --progress=plain --target migrate -t portfolio-backend:migrate .
+```
+
+`docker build` menjalankan Dockerfile. `--progress=plain` menampilkan log langkah build biasa, berguna untuk diagnosis. `--target` memilih stage akhir: `runtime` untuk API, `migrate` untuk Prisma CLI dan migration. `-t` memberi nama/tag lokal. Titik `.` adalah build context, yaitu direktori yang dikirim ke BuildKit; `.dockerignore` mengurangi isi context. BuildKit menjalankan stage dan memakai cache untuk layer yang inputnya tidak berubah.
+
+Dockerfile memiliki enam stage:
+
+1. `base`: `node:22-bookworm-slim`, `/app`, OpenSSL dan CA certificates. OpenSSL mendukung kebutuhan native/crypto Prisma; CA certificates memungkinkan validasi sertifikat TLS.
+2. `dependencies`: menyalin manifest dan lockfile lalu menjalankan `npm ci`, pemasangan deterministik berdasarkan lockfile.
+3. `build`: menyalin source/config, menjalankan `prisma generate` dengan URL dummy hanya untuk generation, kemudian `npm run build` untuk output NestJS `dist`.
+4. `migrate`: turunan build yang menyimpan Prisma CLI, schema, migration, seed dan dependency terkait; default command adalah `npx prisma migrate deploy`.
+5. `production-dependencies`: menjalankan `npm ci --omit=dev` untuk dependency runtime saja. `argon2` dipasang di Linux container agar native module sesuai platform runtime.
+6. `runtime`: menyalin node_modules production dan `dist`, menjalankan user `node` non-root, menetapkan `NODE_ENV=production` dan `PORT=3000`, membuka metadata port 3000, menambahkan Docker `HEALTHCHECK` ke `/api/health`, lalu menjalankan `node dist/main.js`.
+
+Instruksi Dockerfile yang perlu dikenali: `FROM` memilih base/stage sebelumnya; `WORKDIR` menetapkan direktori kerja; `COPY` menyalin file; `RUN` menjalankan perintah saat build; `ENV` menetapkan environment; `USER` memilih user runtime; `EXPOSE` mendokumentasikan port container; `CMD` adalah command default container; `HEALTHCHECK` menentukan pemeriksaan kesehatan. `COPY --from=<stage>` mengambil file dari stage lain tanpa membawa seluruh filesystem; `--chown=node:node` mengatur owner file yang disalin.
+
+`.dockerignore` membuang `node_modules`, `dist`, `.env` dan variasinya, `.git`, `src/generated/prisma`, log, cache test dan folder agent dari context. `node_modules`/`dist` lokal tidak sesuai Linux build atau dapat stale; `.env`/`.git` tidak diperlukan dan dapat membocorkan data; `src/generated/prisma` dihasilkan ulang oleh build agar cocok dengan schema dan dependency di image.
+
+Tag lokal `portfolio-backend:latest` adalah runtime API; `portfolio-backend:migrate` adalah image operasional untuk migration/seed, bukan server HTTP.
+
+### 10. GitHub Container Registry (GHCR)
+
+Buat GitHub Personal Access Token classic terpisah sesuai tugas. Token dari laptop untuk push perlu scope `write:packages` dan `read:packages`; token VPS cukup `read:packages`. Simpan token di password manager dan jangan tempelkan ke command history atau README. Login menggunakan stdin agar token tidak menjadi argumen command:
+
+```bash
+docker login ghcr.io -u <github-username> --password-stdin
+```
+
+Kirim token saat diminta melalui stdin. `docker login` menyimpan kredensial registry untuk client tersebut. Beri nama remote image dan unggah:
+
+```bash
+docker tag portfolio-backend:latest ghcr.io/edwardedo03/portfolio-backend:latest
+docker tag portfolio-backend:migrate ghcr.io/edwardedo03/portfolio-backend:migrate
+docker push ghcr.io/edwardedo03/portfolio-backend:latest
+docker push ghcr.io/edwardedo03/portfolio-backend:migrate
+```
+
+`tag` menambahkan nama registry/repository ke image lokal tanpa rebuild; `push` mengunggah layer ke GHCR. Contoh image adalah `ghcr.io/edwardedo03/portfolio-backend:latest` dan `ghcr.io/edwardedo03/portfolio-backend:migrate`. Atur package visibility menjadi **Private**.
+
+Di VPS, login dengan PAT read-only yang terpisah, lalu pull image yang akan digunakan:
+
+```bash
+sudo docker login ghcr.io -u <github-username> --password-stdin
+sudo docker pull ghcr.io/edwardedo03/portfolio-backend:latest
+sudo docker pull ghcr.io/edwardedo03/portfolio-backend:migrate
+```
+
+`pull` mengunduh image/tag ke VPS. `--password-stdin` menghindari token tampil dalam daftar argumen proses; tetap jangan menyimpan token di file publik.
+
+### 11. Production environment
+
+Buat `/opt/portfolio/.env` dengan editor di VPS, lalu batasi akses:
+
+```bash
+sudo chown ubuntu:ubuntu /opt/portfolio/.env
+sudo chmod 600 /opt/portfolio/.env
+```
+
+File berisi variable sesuai peran: `POSTGRES_USER`, `POSTGRES_PASSWORD`, `POSTGRES_DB`, `DATABASE_URL`, `NODE_ENV`, `PORT`, `CORS_ORIGINS`, `JWT_SECRET`, `JWT_EXPIRES_IN`, `EMAIL_ADMIN`, `PASSWORD_ADMIN`, `SUPABASE_URL`, `SUPABASE_SECRET_KEY`, dan `SUPABASE_STORAGE_BUCKET`. `POSTGRES_PORT` hanya diperlukan bila Compose production memang menggunakannya; konfigurasi production yang dideskripsikan tidak mem-publish port PostgreSQL. `STORAGE_PROVIDER` adalah token dependency injection dalam kode, bukan environment variable runtime.
+
+`chown` memastikan user `ubuntu` dapat mengelola file; mode `600` membatasi baca/tulis ke owner. `DATABASE_URL` di backend harus memakai hostname service Docker `database` dan port `5432`, bukan `localhost`. Dari container, `localhost` berarti container backend itu sendiri. Jangan salin isi file ke tiket, shell output, commit, atau dokumentasi.
+
+### 12. Docker Compose production
+
+`docker-compose.yaml` di repository hanya menjalankan PostgreSQL development dan memetakan host port. Production file berada di `/opt/portfolio/compose.yaml` pada VPS dan tidak disimpan di root Git. Tiga service-nya: database PostgreSQL 17 Alpine, migration image, dan backend runtime.
+
+Contoh tersanitasi (nama/tag, credential, dan origin harus diisi dari konfigurasi VPS):
+
+```yaml
+services:
+  database:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: ${POSTGRES_DB}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    networks: [portfolio-network]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $$POSTGRES_USER -d $$POSTGRES_DB"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+  migrate:
+    image: ghcr.io/edwardedo03/portfolio-backend:migrate
+    env_file: .env
+    networks: [portfolio-network]
+    depends_on:
+      database:
+        condition: service_healthy
+  backend:
+    image: ghcr.io/edwardedo03/portfolio-backend:latest
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      NODE_ENV: production
+      PORT: 3000
+      DATABASE_URL: ${DATABASE_URL}
+    ports:
+      - "127.0.0.1:3000:3000"
+    networks: [portfolio-network]
+    depends_on:
+      database:
+        condition: service_healthy
+volumes:
+  postgres_data:
+networks:
+  portfolio-network:
+    driver: bridge
+```
+
+`postgres_data` adalah named volume sehingga data PostgreSQL bertahan saat container dibuat ulang. `portfolio-network` memberi resolusi nama service dan koneksi privat antarkontainer. `pg_isready` memeriksa kesiapan menerima koneksi; `depends_on` dengan `service_healthy` menunggu healthcheck database sebelum service terkait berjalan. Backend hanya memetakan `127.0.0.1:3000:3000`; database tidak memiliki `ports`. `env_file` memasukkan environment dari `.env`, sedangkan interpolation `${...}` mengisi YAML saat Compose membaca file. `restart: unless-stopped` mencoba menjalankan ulang container setelah daemon/server restart kecuali sengaja dihentikan.
+
+Command dijalankan dari `/opt/portfolio`:
+
+| Command | Fungsi, flag, dan dampak |
+| --- | --- |
+| `sudo docker compose config -q` | Mem-parsing/interpolasi file dan memeriksa konfigurasi; `-q` tidak mencetak YAML bila valid. Tidak membuat container. |
+| `sudo docker compose up -d` | Membuat/menjalankan service yang diminta; `-d` berjalan di background. Dapat membuat container/network/volume baru. |
+| `sudo docker compose ps` | Menampilkan status service/container dan port. Tidak mengubah server. |
+| `sudo docker compose logs --tail=100 backend` | Menampilkan 100 baris log terbaru service backend; `--tail` membatasi output. Tidak mengubah container. |
+| `sudo docker compose exec backend sh` | Membuka shell pada container backend yang sedang hidup; `exec` tidak membuat container baru. Keluar dengan `exit`. |
+| `sudo docker compose run --rm migrate npx prisma db seed` | Membuat container satu kali dari service migrate untuk seed; `--rm` menghapus container sementara setelah selesai, tidak menghapus named volume database. |
+
+### 13. PostgreSQL production dan Prisma migration
+
+Database dijalankan terlebih dahulu melalui Compose. Healthcheck `pg_isready` harus menunjukkan `healthy`. Named volume `postgres_data` menyimpan data antar-recreate. Migration schema adalah perubahan tabel/constraint yang tercatat di `prisma/migrations`; data migration atau backup/restore memindahkan record/data antar database dan merupakan pekerjaan berbeda. Production database awal dimulai tanpa memindahkan data testing lokal.
+
+Image migration menjalankan `prisma migrate deploy` terhadap database production. Ini menerapkan migration yang sudah berada di image/repository dan tidak membuat migration baru. Verifikasi tabel memakai `psql` dari container database, misalnya `sudo docker compose exec database psql -U <POSTGRES_USER> -d <POSTGRES_DB> -c '\\dt'`; ganti placeholder melalui nilai environment lokal tanpa mencetak password. `psql` menampilkan daftar tabel; jangan menjalankan query yang memunculkan data sensitif untuk verifikasi umum.
+
+### 14. Admin seeding production
+
+Seed dijalankan eksplisit melalui service migration:
+
+```bash
+sudo docker compose run --rm migrate npx prisma db seed
+```
+
+Command membaca `EMAIL_ADMIN` dan `PASSWORD_ADMIN` dari environment Compose, menghitung password hash dengan Argon2, lalu `upsert` berdasarkan email. Jika Admin sudah ada, `update: {}` tidak mengganti password. Seed production berhasil dijalankan. Verifikasi keberadaan/jumlah record dengan query agregat `COUNT(*)` pada tabel `admins`; hasilnya tidak perlu menampilkan email, password, atau hash.
+
+### 15. Menjalankan dan memeriksa NestJS
+
+```bash
+sudo docker compose up -d backend
+sudo docker compose ps
+sudo docker compose logs --tail=100 backend
+curl http://127.0.0.1:3000/api/health
+```
+
+`up -d backend` menjalankan/reconcile service backend di background; `ps` menunjukkan status. Log 100 baris membantu melihat startup dan koneksi Prisma. `curl` mengirim HTTP GET lokal; response JSON dengan status sukses menunjukkan handler API merespons. Saat startup, `PrismaService` membuat koneksi menggunakan `DATABASE_URL`. Docker `HEALTHCHECK` memanggil endpoint yang sama secara periodik dan menandai status container.
+
+Healthcheck API hanya membuktikan endpoint HTTP berhasil merespons; healthcheck database `pg_isready` memeriksa kesiapan PostgreSQL. Keduanya menguji lapisan berbeda. NestJS health endpoint saat ini tidak menjalankan query database sebagai bagian response.
+
+### 16. DNS Rumahweb
+
+API memakai `api.edwardedo.my.id`. Di DNS Rumahweb, record yang dibuat adalah `A`, host `api`, TTL `14400`, value `<IP_PUBLIK_VPS>`. Record A memetakan nama host ke IPv4. TTL (time to live) memberi resolver durasi cache record dalam detik. Nameserver/NS menunjukkan server authoritative yang menjadi sumber jawaban DNS untuk zone; perubahan harus dilakukan di provider nameserver aktif. NXDOMAIN berarti resolver menyatakan nama tersebut tidak ada, yang dapat terjadi saat record belum dibuat pada authoritative DNS atau cache belum diperbarui. DNS propagation adalah waktu sampai resolver berbeda memakai jawaban baru.
+
+Periksa NS dan alamat lewat resolver Google, lalu tanyakan langsung ke nameserver authoritative yang ditemukan:
+
+```bash
+nslookup -type=NS edwardedo.my.id 8.8.8.8
+nslookup api.edwardedo.my.id 8.8.8.8
+nslookup api.edwardedo.my.id <nameserver-rumahweb-dari-query-ns>
+```
+
+`nslookup` meminta jawaban DNS; `-type=NS` meminta nameserver, dan argumen `8.8.8.8` memilih resolver Google Public DNS. Pada command ketiga ganti placeholder dengan nama nameserver Rumahweb hasil query pertama. Query langsung membedakan cache resolver dengan kondisi authoritative. A record harus menjawab IP VPS. Domain portfolio utama tetap diarahkan ke Vercel dan tidak diubah.
+
+### 17. Nginx reverse proxy
+
+Konfigurasi berada di `/etc/nginx/sites-available/portfolio-api`, lalu diaktifkan melalui symlink di `/etc/nginx/sites-enabled/`:
+
+```nginx
+server {
+    listen 80;
+    server_name api.edwardedo.my.id;
+    client_max_body_size 10m;
+
+    location / {
+        proxy_pass http://127.0.0.1:3000;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+    }
+}
+```
+
+`proxy_pass` meneruskan request ke NestJS lokal. `proxy_set_header` meneruskan host, IP asal, rantai proxy, dan skema HTTP/HTTPS agar aplikasi downstream punya konteks request. `client_max_body_size 10m` membatasi body upload pada Nginx; validator aplikasi juga memiliki batasnya sendiri.
+
+```bash
+sudo ln -s /etc/nginx/sites-available/portfolio-api /etc/nginx/sites-enabled/portfolio-api
+sudo nginx -t
+sudo systemctl reload nginx
+curl -i http://api.edwardedo.my.id/api/health
+```
+
+`ln -s` membuat symlink agar file available diaktifkan. `nginx -t` memvalidasi sintaks dan referensi config sebelum reload. `systemctl reload nginx` menerapkan config tanpa restart penuh. `curl -i` menampilkan header dan body HTTP untuk memeriksa status, host, dan proxy response.
+
+### 18. HTTPS Let's Encrypt dan Certbot
+
+Certbot dipasang melalui Snap:
+
+```bash
+sudo snap install --classic certbot
+sudo ln -s /snap/bin/certbot /usr/bin/certbot
+certbot --version
+sudo certbot --nginx -d api.edwardedo.my.id
+```
+
+Snap adalah mekanisme distribusi paket dengan refresh terkelola. `--classic` memberi Certbot akses sistem yang diperlukan plugin Nginx. Symlink membuat executable tersedia melalui path umum. `--version` memverifikasi instalasi. `certbot --nginx -d ...` meminta sertifikat untuk domain dan memakai plugin Nginx untuk validasi serta pemasangan konfigurasi.
+
+TLS mengenkripsi koneksi dan memverifikasi identitas server melalui certificate yang ditandatangani CA. Let's Encrypt memakai ACME untuk penerbitan/renewal otomatis; HTTP-01 challenge membuktikan kontrol domain melalui request HTTP ke port 80. Plugin Nginx mengatur challenge dan konfigurasi TLS serta redirect HTTP ke HTTPS. Renewal timer otomatis diperiksa secara berkala.
+
+```bash
+curl -i https://api.edwardedo.my.id/api/health
+curl -I http://api.edwardedo.my.id/api/health
+sudo certbot certificates
+sudo certbot renew --dry-run
+sudo systemctl list-timers | grep -i certbot
+```
+
+`curl -i` memeriksa HTTPS status dan body; `curl -I` hanya mengambil header untuk memeriksa redirect dari HTTP. `certbot certificates` menampilkan sertifikat/masa berlaku. `renew --dry-run` mensimulasikan renewal tanpa mengganti sertifikat aktif. `list-timers` menampilkan timer systemd; `grep -i` menyaring nama certbot tanpa membedakan kapitalisasi. Deployment mencatat sertifikat berhasil diterbitkan, HTTP redirect aktif, dan dry-run renewal berhasil.
+
+### 19. Integrasi Next.js Vercel
+
+Variable frontend yang digunakan:
+
+```dotenv
+NEXT_PUBLIC_API_URL=https://api.edwardedo.my.id/api
+```
+
+`NEXT_PUBLIC_` memasukkan nilai ke bundle yang dapat dibaca browser, sehingga URL API bukan secret. Vercel dapat menampilkan peringatan “Keep This Value Private” untuk variable dengan prefix publik; warning itu bersifat umum, dan nilainya tetap harus diperlakukan publik. Setelah environment variable berubah, buat redeploy agar build/runtime frontend memakai nilai baru.
+
+Route Handler/proxy Next.js meneruskan panggilan Projects, Certificates, dan Personal Data ke backend. NestJS menambahkan global prefix `/api`, sehingga base URL tersebut digabung dengan route resource seperti `/projects`. Frontend tetap di Vercel; backend dan PostgreSQL berjalan di VPS.
+
+### 20. Validasi production yang tercatat
+
+Catatan deployment menyatakan hal berikut berhasil:
+
+- Docker Engine dan Compose berjalan; runtime image dan migration image berhasil dibangun dan di-push ke GHCR.
+- PostgreSQL production healthy dan Prisma migration berhasil diterapkan.
+- Admin seed production berhasil dijalankan.
+- NestJS berjalan dan health endpoint merespons.
+- DNS Rumahweb mengarah ke VPS, Nginx reverse proxy berfungsi, sertifikat HTTPS terbit, HTTP redirect ke HTTPS aktif, dan Certbot renewal dry-run berhasil.
+- Vercel menggunakan backend production; Personal Data berhasil dibuat melalui POST di database VPS dan dibaca melalui Vercel proxy.
+- Data testing lokal tidak ikut dipindahkan.
+
+Daftar ini adalah status deployment yang diberikan untuk dokumentasi; saya tidak memiliki akses sesi VPS/Vercel untuk mengulang verifikasi live. Integrasi Flutter Admin production serta CRUD dan upload image end-to-end masih pending.
+
+## V. Maintenance dan Troubleshooting
+
+### Referensi command operasional
+
+| Kebutuhan | Command | Penjelasan dan dampak |
+| --- | --- | --- |
+| Status Docker | `sudo systemctl status docker` | Status daemon dan pesan service; read-only. |
+| Status Compose | `sudo docker compose ps` (di `/opt/portfolio`) | Status container, health, dan port; read-only. |
+| Log API | `sudo docker compose logs --tail=100 backend` | 100 baris terakhir; read-only. |
+| Restart API | `sudo docker compose restart backend` | Restart container yang ada; koneksi aktif terputus sebentar. Tidak pull image baru. |
+| Ambil image baru | `sudo docker compose pull backend migrate` | Download tag image terbaru sesuai Compose; belum mengganti container yang berjalan. |
+| Recreate setelah pull | `sudo docker compose up -d --force-recreate backend` | Membuat ulang backend dari image yang ditarik; request dapat mengalami jeda singkat. Jalankan migration yang dibutuhkan sebelum backend baru. |
+| Disk Docker | `sudo docker system df` | Ringkasan pemakaian image, container, volume, dan build cache; read-only. |
+| Build cache | `sudo docker builder du` | Menampilkan cache build; read-only. |
+| Bersihkan cache | `sudo docker builder prune` | Menghapus cache build yang tidak terpakai setelah konfirmasi; build berikutnya dapat lebih lambat. Tinjau prompt sebelum menyetujui. |
+| PostgreSQL status | `sudo docker compose ps database` | Menunjukkan `healthy`/status database. |
+| Migration | `sudo docker compose run --rm migrate npx prisma migrate deploy` | Menerapkan migration yang tersimpan; mengubah schema database. Pastikan backup/change plan tersedia sebelum migration berisiko. |
+| Nginx config | `sudo nginx -t` | Validasi konfigurasi tanpa menerapkan perubahan. |
+| Nginx reload | `sudo systemctl reload nginx` | Menerapkan config valid; koneksi lama biasanya tetap dilayani. |
+| Certbot renewal | `sudo certbot renew --dry-run` | Simulasi renewal; tidak mengganti sertifikat aktif. |
+| Firewall | `sudo ufw status verbose` | Menampilkan rules dan default policy; read-only. |
+| Fail2ban | `sudo fail2ban-client status sshd` | Melihat status jail SSH dan banned IP; read-only. |
+| SSH config | `sudo sshd -t` | Memastikan sintaks konfigurasi valid; tidak reload daemon. |
+
+`docker compose down -v` berisiko tinggi: `-v` menghapus named volume yang dideklarasikan Compose, termasuk `postgres_data`, sehingga data PostgreSQL dapat hilang. Jangan gunakan untuk restart/update rutin. `docker compose down` tanpa `-v` menghentikan/menghapus container dan network Compose, tetapi named volume tetap ada.
+
+### Gejala, kemungkinan penyebab, dan langkah pemeriksaan
+
+| Gejala | Kemungkinan penyebab | Pemeriksaan / tindakan |
+| --- | --- | --- |
+| Backend restart loop atau unhealthy | Environment wajib hilang, DB belum healthy, migration/schema mismatch, atau startup error. | Periksa `docker compose ps`, `logs --tail=100 backend`, dan status database; koreksi environment atau jalankan migration yang memang tersedia. |
+| Prisma tidak dapat connect | `DATABASE_URL` memakai `localhost`, credential salah, atau database belum ready. | Dari container backend, host DB harus `database:5432`; cek nama service dan health database tanpa mem-publish port. |
+| `502 Bad Gateway` dari Nginx | Backend tidak berjalan atau binding port/target proxy keliru. | Periksa backend logs dan `curl http://127.0.0.1:3000/api/health`; validasi `proxy_pass` dan `nginx -t`. |
+| DNS memberi NXDOMAIN atau IP lama | A record belum tersimpan di authoritative nameserver atau resolver masih cache jawaban lama. | Query NS dan record melalui `8.8.8.8`, lalu query langsung ke nameserver authoritative Rumahweb. Tunggu TTL/cache bila authoritative sudah benar. |
+| Renewal Certbot gagal | Port 80/firewall, DNS, atau Nginx challenge tidak tersedia. | Periksa A record, UFW 80/tcp, Nginx config/log, dan jalankan `certbot renew --dry-run`. |
+| SSH key ditolak | Owner/permission `.ssh` salah, key tidak di `authorized_keys`, atau konfigurasi sshd invalid. | Pastikan owner `ubuntu`, mode direktori `700`, file `600`, lalu `sshd -t`; jangan tutup sesi lama sebelum akses baru berhasil. |
+| Upload gambar gagal | Batas Nginx/Multer, file type/size, credential/bucket Supabase, atau koneksi storage. | Baca log API dan validasi file; pastikan secret provider berada di environment server dan cocok dengan bucket yang dikonfigurasi. |
+
+Automatic database backup belum dikonfigurasi dan merupakan pekerjaan maintenance berikutnya. Sebelum operasi berisiko pada schema/data, siapkan backup teruji di luar container/volume yang sama dan prosedur restore. Jangan menganggap named volume sebagai backup.
+
+## W. Dependency Security
+
+Audit dependency dilakukan saat proses deployment setelah instalasi/penyesuaian dependency. `npm install` memasang dependency dan memperbarui lockfile bila manifest berubah; jalankan di development dan tinjau perubahan lockfile. Pada clean install CI/build gunakan `npm ci` agar isi `package-lock.json` dipasang tepat dan tidak diubah.
+
+```bash
+npm ls prisma effect mysql2
+npm audit
+npm audit --omit=dev
+```
+
+`npm ls` menampilkan dependency tree/version yang terpasang untuk tiga package, membantu memastikan override benar-benar diterapkan. `npm audit` memeriksa seluruh dependency tree terhadap advisories yang diketahui saat command dijalankan. `--omit=dev` membatasi audit pada dependency production; output sehat berisi `0 vulnerabilities` untuk scope tersebut. Hasil audit berubah seiring advisory baru diterbitkan, jadi angka di bawah adalah snapshot waktu deployment, bukan jaminan untuk masa depan.
+
+Overrides yang tercatat pada `package.json`:
+
+- `effect` dipatok ke `3.22.1` untuk dependency `@prisma/config@7.10.1`.
+- `mysql2` dipatok ke `3.25.0` untuk Prisma 7.10.1.
+- Prisma tetap pada 7.10.1; dependency tidak dipaksa upgrade ke Prisma 8.
+
+Saat pemeriksaan deployment, production dependency audit menunjukkan **0 vulnerabilities**. Full dependency tree masih menunjukkan **7 temuan: 4 low, 1 moderate, dan 2 high**, termasuk temuan di development dependencies. Karena itu jangan menyebut seluruh dependency tree bebas temuan. `npm audit fix --force` tidak dipakai karena dapat memaksa perubahan major version, termasuk upgrade Prisma yang tidak direncanakan. Tinjau advisory dan kompatibilitas secara terpisah sebelum memperbarui dependency.
