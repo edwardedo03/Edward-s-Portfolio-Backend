@@ -10,35 +10,31 @@ const adapter = new PrismaPg({
 const prisma = new PrismaClient({ adapter });
 
 async function main() {
-  const email = process.env.EMAIL_ADMIN!;
-  const password = process.env.PASSWORD_ADMIN!;
+  const email = process.env.EMAIL_ADMIN;
+  const password = process.env.PASSWORD_ADMIN;
 
   if (!email || !password) {
     throw new Error('EMAIL_ADMIN and PASSWORD_ADMIN are required.');
   }
 
-  const passwordHash = await argon2.hash(password);
-
   await prisma.admin.upsert({
     where: {
       email,
     },
-    update: {
-      passwordHash,
-    },
+    update: {},
     create: {
       email,
-      passwordHash,
+      passwordHash: await argon2.hash(password),
     },
   });
 
   console.log('Admin account seeded successfully');
 }
 
-main() // untuk manggil fungsi dan controll error
+main()
   .catch((error) => {
     console.error(error);
-    process.exitCode = 1; // 0 = berhasil, 1 = gagal
+    process.exitCode = 1;
   })
   .finally(async () => {
     await prisma.$disconnect();
